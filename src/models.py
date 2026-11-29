@@ -187,6 +187,34 @@ def loadable_models() -> list[dict[str, Any]]:
     return sorted(found.values(), key=lambda row: int(row.get("bytes") or 0), reverse=True)
 
 
+def pick_largest_role() -> str | None:
+    """Role whose on-disk GGUF is the largest that still fits free RAM."""
+    ready = loadable_models()
+    if not ready:
+        return None
+    want = str(ready[0].get("filename") or "")
+    want_bytes = int(ready[0].get("bytes") or 0)
+    if not want:
+        return None
+    for role, spec in (load_manifest().get("roles") or {}).items():
+        for item in _candidates(role, spec):
+            path = item.get("path")
+            if not path:
+                continue
+            path = Path(path)
+            try:
+                if not path.is_file():
+                    continue
+                if str(item.get("filename") or path.name) != want:
+                    continue
+                if want_bytes and path.stat().st_size != want_bytes:
+                    continue
+            except OSError:
+                continue
+            return role
+    return None
+
+
 def checkRam(role: str, file_path: str | Path | None = None) -> dict[str, Any]:
     run_id, agent = _ctx()
     path = Path(file_path) if file_path else None
@@ -711,10 +739,12 @@ def generate_open(
     *,
     temperature: float = 0.4,
     max_tokens: int = 16384,
-    agent_name: str = "career-ops",
+    agent_name: str = "completions",
 ) -> dict[str, Any]:
     """One-shot chat completion. Leaves the GGUF loaded. Does not truncate messages."""
-    role = pick_role("language", ("builder_llama", "builder_qwen", "executor", "router"))
+    role = pick_largest_role()
+    if not role:
+        return {"ok": False, "error": "ram", "role": ""}
     try:
         requested = int(max_tokens)
     except (TypeError, ValueError):

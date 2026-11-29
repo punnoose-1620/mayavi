@@ -214,11 +214,14 @@ def _json_span_worth_showing(obj: Any, raw: str) -> bool:
 
 def _render_markdown_with_json(text: str) -> str:
     source = str(text or "")
-    if not source.strip():
+    stripped = source.strip()
+    if not stripped:
         return ""
-    whole = _pretty_json(source)
+    whole = _pretty_json(stripped)
     if whole is not None:
         return _code_block("json", whole)
+    if stripped[0] in "{[":
+        return _code_block("json", stripped)
     parts: list[str] = []
     idx = 0
     for start, end, pretty in _iter_json_spans(source):

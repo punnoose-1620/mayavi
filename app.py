@@ -52,6 +52,7 @@ KEEP_SUMMARY_FILE = "SUMMARY.md"
 _KEEP_DIR_OK = re.compile(r"^[A-Za-z0-9._-]+$")
 _KEEP_PDF = re.compile(r"^[A-Za-z0-9._-]+\.pdf$", re.I)
 _BUSY = threading.Lock()
+_COMPLETIONS_BUSY = threading.Lock()
 _SESSION_LOCK = threading.Lock()
 _RESTART = False
 LOG_TYPES = ("audit", "chat", "process")
@@ -176,9 +177,9 @@ def _parse_log_time(raw: Any) -> datetime | None:
     return when.astimezone()
 
 
-def _debug_token_ok(body: dict[str, Any], header: str) -> bool:
-    expected = str(config.DEBUG_TOKEN or "")
-    if not expected:
+def _secret_ok(expected: str, body: dict[str, Any], header: str) -> bool:
+    secret = str(expected or "").strip()
+    if not secret:
         return False
     got = str(body.get("token") or "").strip()
     auth = str(header or "").strip()
@@ -187,11 +188,42 @@ def _debug_token_ok(body: dict[str, Any], header: str) -> bool:
     if not got:
         return False
     left = got.encode("utf-8")
-    right = expected.encode("utf-8")
+    right = secret.encode("utf-8")
     if len(left) != len(right):
         hmac.compare_digest(right, right)
         return False
     return hmac.compare_digest(left, right)
+
+
+def _debug_token_ok(body: dict[str, Any], header: str) -> bool:
+    return _secret_ok(config.DEBUG_TOKEN, body, header)
+
+
+def _completions_token_ok(body: dict[str, Any], header: str) -> bool:
+    return _secret_ok(config.COMPLETIONS_TOKEN, body, header)
+
+
+def _models_fit() -> bool:
+    if NO_MODEL:
+        return True
+    return bool(models.loadable_models())
+
+
+def log_completions_meta(*, ip: str, user_agent: str, path: str, ok: bool, reason: str) -> None:
+    """Sidecar for completions callers. Never stores the API key."""
+    folder = config.DATA_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    row = {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "ip": str(ip or "")[:80],
+        "user_agent": str(user_agent or "")[:400],
+        "path": str(path or "")[:80],
+        "ok": bool(ok),
+        "reason": str(reason or "")[:80],
+    }
+    with _SESSION_LOCK:
+        with (folder / "completions.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def _log_limit(raw: Any) -> int:
@@ -610,13 +642,6 @@ def _applicant_line(device_id: str) -> str:
     return ", ".join(bit for bit in (name, location) if bit)
 
 
-def _is_loopback(ip: str) -> bool:
-    text = str(ip or "").strip().lower()
-    if text.startswith("::ffff:"):
-        text = text[7:]
-    return text in {"127.0.0.1", "::1", "localhost"} or text.startswith("127.")
-
-
 def _chat_content(raw: Any) -> str:
     if raw is None:
         return ""
@@ -951,6 +976,9 @@ class Handler(BaseHTTPRequestHandler):
             attachments.append(folder_row)
         if seed_row:
             attachments.append(seed_row)
+        if not _models_fit():
+            self._send_json(409, {"ok": False, "error": "busy"})
+            return
         if not _BUSY.acquire(blocking=False):
             self._send_json(409, {"ok": False, "error": "busy"})
             return
@@ -978,10 +1006,10 @@ class Handler(BaseHTTPRequestHandler):
             _BUSY.release()
 
     def _chat_completions(self) -> None:
-        """OpenAI-shaped door for career-ops. One generation, no workbook, no tools."""
-        if not _is_loopback(self._client_ip()):
-            self._send_plain(403, "loopback only")
-            return
+        """OpenAI-shaped door. One generation, no workbook, no tools. LAN + API key."""
+        ip = self._client_ip()
+        ua = self.headers.get("User-Agent") or ""
+        path = urlparse(self.path).path
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except ValueError:
@@ -996,8 +1024,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_plain(400, "bad_body")
             return
+        if not str(config.COMPLETIONS_TOKEN or "").strip():
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="not_configured")
+            self._send_plain(503, "not_configured")
+            return
+        if not _completions_token_ok(body, self.headers.get("Authorization") or ""):
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="unauthorized")
+            self._send_plain(401, "unauthorized")
+            return
         parsed = _chat_messages(body.get("messages"))
         if parsed is None:
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="bad_body")
             self._send_plain(400, "bad_body")
             return
         system, user = parsed
@@ -1013,9 +1050,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(400, "bad_body")
             return
         if NO_MODEL:
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="no_model")
             self._send_plain(503, "no local model")
             return
-        if not _BUSY.acquire(blocking=False):
+        if not _models_fit():
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
+            self._send_plain(409, "busy")
+            return
+        if not _COMPLETIONS_BUSY.acquire(blocking=False):
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
             self._send_plain(409, "busy")
             return
         try:
@@ -1023,22 +1066,29 @@ class Handler(BaseHTTPRequestHandler):
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=temperature,
                 max_tokens=max_tokens,
-                agent_name="career-ops",
+                agent_name="completions",
             )
         except Exception as exc:
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason=type(exc).__name__)
             self._send_plain(500, type(exc).__name__)
             return
         finally:
-            _BUSY.release()
+            _COMPLETIONS_BUSY.release()
         if not out.get("ok"):
             err = str(out.get("error") or "generate_failed")
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason=err)
+            if err == "ram":
+                self._send_plain(409, "busy")
+                return
             code = 404 if err == "unknown_model" else 500
             self._send_plain(code, err)
             return
         text = str(out.get("text") or "")
         if not text.strip():
+            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="empty_content")
             self._send_plain(500, "empty_content")
             return
+        log_completions_meta(ip=ip, user_agent=ua, path=path, ok=True, reason="ok")
         if stream:
             self._send_chat_stream(text)
             return
@@ -1120,6 +1170,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "bad_agent"})
             return
         slug = blackboard.agent_slug(agent_name) or ""
+        if not _models_fit():
+            self._send_json(409, {"ok": False, "error": "busy"})
+            return
         if not _BUSY.acquire(blocking=False):
             self._send_json(409, {"ok": False, "error": "busy"})
             return

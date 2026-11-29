@@ -6,6 +6,14 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.10] - 2026-11-29
+
+`POST /v1/chat/completions` is on the LAN. Auth is `MAYAVI_COMPLETIONS_TOKEN` (`Authorization: Bearer` or body `token`). Unset token returns 503; a bad token returns 401. Peer IP and User-Agent are appended to `runtime/state/completions.jsonl` (the secret is never logged). The door picks the largest GGUF that fits free RAM, uses its own busy lock, and does not share `_BUSY` with the HTML chat. `/turns` and `/agent-turns` return 409 `busy` when no GGUF passes the RAM gate.
+
+## [1.3.9] - 2026-11-28
+
+A reply that starts with `{` or `[` stays one JSON code block even when the blob is invalid. The formatter no longer pulls a nested array out and leaves the broken wrapper as a paragraph.
+
 ## [1.3.8] - 2026-11-28
 
 Profile save drops duplicate skills. Comparison folds case and collapses space between words; the first original spelling is kept. The skills field commits chips on comma, paste (including Ctrl+V and Ctrl+Shift+V), and Enter.

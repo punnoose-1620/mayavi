@@ -245,3 +245,5 @@ createdIndex.json
 scripts/pull-laptop.bat
 scripts/pull-laptop.ps1
 scripts/remote-pull-restart.sh
+_tmp_download_12gb.py
+_tmp_lap_inspect.py
