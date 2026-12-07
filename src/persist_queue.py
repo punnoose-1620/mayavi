@@ -23,6 +23,7 @@ KINDS = frozenset(
         database.DOCUMENTS_COLLECTION_NAME,
         database.AUDIT_COLLECTION_NAME,
         database.NOTEBOOK_COLLECTION_NAME,
+        database.EXPENSE_COLLECTION_NAME,
     }
 )
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -120,7 +121,7 @@ def _encode(value: Any) -> Any:
     return value
 
 
-_TIME_KEYS = frozenset({"time", "created", "updated"})
+_TIME_KEYS = frozenset({"time", "created", "updated", "purchase_time", "lent_returned_date"})
 
 
 def _decode(value: Any, key: str = "") -> Any:

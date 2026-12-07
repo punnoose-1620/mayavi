@@ -1,4 +1,4 @@
-"""Host Mongo persistence for profiles, chat logs, job PDFs, audit, and notebooks.
+"""Host Mongo persistence for profiles, chat logs, job PDFs, audit, notebooks, and expenses.
 
 Agents never import this file. app.py connects at startup and binds hooks.
 When Atlas is up, writes go there only. When it is down, rows land in persist_queue
@@ -121,6 +121,7 @@ def flush_queue() -> dict[str, Any]:
     flushed += _flush_documents()
     flushed += _flush_audit()
     flushed += _flush_notebooks()
+    flushed += _flush_expenses()
     return {"ok": True, "flushed": flushed}
 
 
@@ -499,6 +500,21 @@ def _flush_audit() -> int:
     return count
 
 
+def _flush_expenses() -> int:
+    count = 0
+    try:
+        import persist_expenses
+    except Exception:
+        return 0
+    for key, row in persist_queue.items(database.EXPENSE_COLLECTION_NAME):
+        if not isinstance(row, dict):
+            continue
+        if persist_expenses.flush_row(row):
+            persist_queue.remove(database.EXPENSE_COLLECTION_NAME, key)
+            count += 1
+    return count
+
+
 def _flush_notebooks() -> int:
     count = 0
     try:
@@ -544,6 +560,8 @@ def _ensure_indexes(handle: Any) -> None:
         db[database.PROFILE_COLLECTION_NAME].create_index("device")
         db[database.AUDIT_COLLECTION_NAME].create_index("time")
         db[database.NOTEBOOK_COLLECTION_NAME].create_index("creators")
+        db[database.EXPENSE_COLLECTION_NAME].create_index([("server_id", 1), ("time", 1)])
+        db[database.EXPENSE_COLLECTION_NAME].create_index([("server_id", 1), ("category", 1)])
     except Exception:
         return
 

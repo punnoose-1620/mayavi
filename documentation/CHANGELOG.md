@@ -6,6 +6,14 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.17] - 2026-12-07
+
+Composer paperclip and camera sit inside the prompt field. The paperclip opens a bubble (file / folder). The camera asks for permission and opens a live preview; if that is not available it falls back to the image picker. Attachments list between the options grid and the composer. One photo at a time (`1 image selected`); the camera icon hides until that chip is cleared. Send still submits. Select file / folder / Take receipt photo are gone from the options row; Coding's project folder stays next to GitHub.
+
+## [1.3.16] - 2026-12-07
+
+**Expenses** checkbox (exclusive with Coding / Job / Update profile / skills). The phone only takes and uploads a photo (`capture="environment"`); the host converts HEIC/JPEG/WebP, perspective-crops, and binarizes. If a photo is present the host runs Baidu Unlimited-OCR from `models/UnlimitedOcr/`, unloads it, then extracts English fields with the local GGUF (OCR text + user note). If no photo, OCR is skipped and the GGUF sees the typed note only. One Atlas `expenses` row per receipt (`items` JSON, host Decimal math slack 0.05, total > 0.5, one retry). Photos never go to Atlas. `server_id` is this machine's physical identity (machine-id, hostname, OS, logged-in user), not an env var. Categories are a soft list in the prompt; rare shops may use a new token. `addLentEntry` forces `category: Lent`. Returns use `updateLentEntry`. No expenses list UI this pass.
+
 ## [1.3.15] - 2026-12-07
 
 Durable Atlas writes go to Mongo when the cluster is up and to a local offline queue when it is not. A 6-hour host worker probes internet (`search.net_ok`) and Atlas (`connectToDb`, 10s), then flushes the queue using each row's original `time` / `created`. A failed flush leaves the local row. Header **Net** / **DB** flags come from `GET /health` (not `.env`). Web, Gmail, Calendar, Career-ops URL/scan, and `git_push` follow the Net flag; Career-ops stays usable offline with a yellow checkbox. Notebooks are stored in the `notebooks` collection when Atlas is up; factory workers get read-only `list_notebooks` / `get_notebook` (the host still creates and distills cards). Chat jsonl is no longer dual-written while Atlas is connected.

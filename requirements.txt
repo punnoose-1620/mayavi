@@ -1,4 +1,6 @@
 psutil>=5.9
+pillow>=10.0
+opencv-python-headless>=4.8
 huggingface_hub>=0.23
 requests>=2.31
 pypdf>=4.0
@@ -17,6 +19,9 @@ chromadb>=0.5
 mcp>=1.2
 # Coder and critique code map. The sibling graphify checkout must also be present.
 graphifyy>=0.9.121
+# Receipt OCR (Expenses). Install when using bills; the host does not download weights:
+#   pip install torch transformers einops pillow-heif
+# Put Baidu Unlimited-OCR files in models/UnlimitedOcr/ (or $MODELS_DIR/UnlimitedOcr).
 # Inference wheel (install.ps1 / install.sh also apply this file):
 # pip install -r requirements.txt -r requirements-inference.txt
 # Optional Chromium backup for HTML search (HTTP GET works without this):

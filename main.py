@@ -192,6 +192,10 @@ NOTICE_TEXT = {
     "empty_profile": "Save your profile in Mayavi before scoring a job.",
     "humanizer_reverted": "The rewrite dropped a fact or changed the length too far, so the original text was kept.",
     "humanizer_too_long": "The text does not fit beside the rewrite rules in one pass, so it was kept as written.",
+    "ocr_weights_missing": "Put Baidu Unlimited-OCR weights in models/UnlimitedOcr/ on this machine.",
+    "ocr_failed": "The receipt photo could not be read.",
+    "unsupported_image": "That photo type could not be decoded on the server.",
+    "expense_totals": "The printed line items do not add up to the total, so nothing was saved.",
 }
 
 GENERATE_TEXT = {

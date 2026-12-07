@@ -110,6 +110,8 @@ def refresh_paths() -> None:
         (_SRC_DIR / "persist_notebooks.py").resolve(),
         (_SRC_DIR / "persist_queue.py").resolve(),
         (_SRC_DIR / "health.py").resolve(),
+        (_SRC_DIR / "persist_expenses.py").resolve(),
+        (_SRC_DIR / "unlimited_ocr.py").resolve(),
         (_SRC_DIR / "prompts").resolve(),
     ]
     if MODELS_DIR is not None:

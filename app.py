@@ -29,6 +29,7 @@ if str(_SRC) not in sys.path:
 import blackboard
 import career
 import config
+import expense
 import skills
 import executor
 import formatter
@@ -953,6 +954,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/upload-file":
             self._upload(kind="file")
             return
+        if path == "/upload-photo":
+            self._upload(kind="image")
+            return
         if path == "/agent-turns":
             self._agent_turn()
             return
@@ -986,17 +990,19 @@ class Handler(BaseHTTPRequestHandler):
         wanted = str((body or {}).get("thread_id") or "").strip() or None
         coding = bool((body or {}).get("coding"))
         job = bool((body or {}).get("job"))
+        expenses = bool((body or {}).get("expenses"))
         skills.load()
         skill_id, skill_error = skills.selected(body)
         update_profile = bool((body or {}).get("update_profile"))
         web = (body or {}).get("web")
-        account = google_account_ready() and not job and not update_profile and not skill_id
+        account = google_account_ready() and not job and not update_profile and not skill_id and not expenses
         gmail = bool((body or {}).get("gmail")) and account
         calendar = bool((body or {}).get("calendar")) and account
         git_remote = str((body or {}).get("git_remote") or "").strip() or None
         seed_id = str((body or {}).get("seed_id") or "").strip()
         folder_id = str((body or {}).get("folder_id") or "").strip()
         file_id = str((body or {}).get("file_id") or "").strip()
+        photo_id = str((body or {}).get("photo_id") or "").strip()
         user_agent = str((body or {}).get("user_agent") or "")
         language = str((body or {}).get("language") or "")
         if update_profile and not file_id:
@@ -1004,9 +1010,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         if skill_error:
             self._send_json(400, {"ok": False, "error": skill_error})
-            return
-        if not prompt and not update_profile and not skill_id:
-            self._send_json(400, {"ok": False, "error": "empty_prompt"})
             return
         if job and coding:
             self._send_json(400, {"ok": False, "error": "job_and_coding"})
@@ -1023,6 +1026,18 @@ class Handler(BaseHTTPRequestHandler):
         if skill_id and update_profile:
             self._send_json(400, {"ok": False, "error": "skill_and_update"})
             return
+        if expenses and coding:
+            self._send_json(400, {"ok": False, "error": "expenses_and_coding"})
+            return
+        if expenses and job:
+            self._send_json(400, {"ok": False, "error": "expenses_and_job"})
+            return
+        if expenses and update_profile:
+            self._send_json(400, {"ok": False, "error": "expenses_and_update"})
+            return
+        if expenses and skill_id:
+            self._send_json(400, {"ok": False, "error": "expenses_and_skill"})
+            return
         if coding and git_remote and seed_id:
             self._send_json(400, {"ok": False, "error": "git_and_folder"})
             return
@@ -1031,13 +1046,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         document_text = ""
         seed_listing = ""
-        file_row = career.get_upload(file_id) if file_id else None
-        folder_row = career.get_upload(folder_id) if folder_id and not job and not update_profile and not skill_id else None
-        seed_row = career.get_upload(seed_id) if seed_id and coding else None
-        if file_id and file_row is None:
+        photo_row = career.get_upload(photo_id) if expenses and photo_id else None
+        if expenses and photo_id and photo_row is None:
             self._send_json(400, {"ok": False, "error": "unknown_upload"})
             return
-        if folder_id and not job and not update_profile and not skill_id and folder_row is None:
+        if expenses and photo_row is not None and photo_row.get("kind") != "image":
+            self._send_json(400, {"ok": False, "error": "unsupported_image"})
+            return
+        if not prompt and not update_profile and not skill_id and not (expenses and photo_row):
+            self._send_json(400, {"ok": False, "error": "empty_prompt"})
+            return
+        file_row = None if expenses else (career.get_upload(file_id) if file_id else None)
+        folder_row = (
+            None
+            if expenses
+            else (career.get_upload(folder_id) if folder_id and not job and not update_profile and not skill_id else None)
+        )
+        seed_row = career.get_upload(seed_id) if seed_id and coding else None
+        if file_id and not expenses and file_row is None:
+            self._send_json(400, {"ok": False, "error": "unknown_upload"})
+            return
+        if folder_id and not expenses and not job and not update_profile and not skill_id and folder_row is None:
             self._send_json(400, {"ok": False, "error": "unknown_upload"})
             return
         if seed_id and coding and seed_row is None:
@@ -1048,14 +1077,16 @@ class Handler(BaseHTTPRequestHandler):
         if seed_row:
             seed_listing = seed_row["listing"]
         sources: list[dict[str, str]] = []
-        if file_row and not update_profile and not job and not skill_id:
+        if file_row and not update_profile and not job and not skill_id and not expenses:
             sources.extend(source_documents(str(file_row.get("name") or "file"), "file", str(file_row.get("body") or "")))
         if folder_row:
             sources.extend(source_documents(str(folder_row.get("name") or "folder"), "folder", str(folder_row.get("body") or "")))
         if seed_row:
             sources.extend(source_documents(str(seed_row.get("name") or "project"), "project", str(seed_row.get("body") or "")))
         attachments: list[dict[str, Any]] = []
-        if file_row and not job and not skill_id:
+        if photo_row:
+            attachments.append({"kind": "image", "name": photo_row.get("name") or "receipt", "entries": list(photo_row.get("entries") or [])})
+        if file_row and not job and not skill_id and not expenses:
             attachments.append(file_row)
         if folder_row:
             attachments.append(folder_row)
@@ -1067,13 +1098,15 @@ class Handler(BaseHTTPRequestHandler):
         if not _BUSY.acquire(blocking=False):
             self._send_json(409, {"ok": False, "error": "busy"})
             return
+        photo_blob = photo_row.get("blob") if photo_row else None
+        photo_bytes = bytes(photo_blob) if isinstance(photo_blob, (bytes, bytearray)) else None
         try:
             self._stream_turn(
                 prompt,
                 wanted,
                 coding=coding,
                 git_remote=git_remote,
-                web=web and not job and not update_profile and not skill_id,
+                web=web and not job and not update_profile and not skill_id and not expenses,
                 gmail=gmail,
                 calendar=calendar,
                 device_id=device,
@@ -1082,12 +1115,17 @@ class Handler(BaseHTTPRequestHandler):
                 job=job,
                 skill_id=skill_id,
                 update_profile=update_profile,
+                expenses=expenses,
+                photo=photo_bytes,
+                photo_name=str((photo_row or {}).get("name") or ""),
                 document_text=document_text,
                 seed_listing=seed_listing,
                 attachments=attachments,
                 sources=sources,
             )
         finally:
+            if photo_id:
+                career.drop_upload(photo_id)
             _BUSY.release()
 
     def _chat_completions(self) -> None:
@@ -1328,15 +1366,18 @@ class Handler(BaseHTTPRequestHandler):
         job: bool = False,
         skill_id: str = "",
         update_profile: bool = False,
+        expenses: bool = False,
+        photo: bytes | None = None,
+        photo_name: str = "",
         document_text: str = "",
         seed_listing: str = "",
         attachments: list[dict[str, Any]] | None = None,
         sources: list[dict[str, str]] | None = None,
     ) -> None:
-        shown = prompt
+        shown = prompt or ("(receipt photo)" if expenses and photo else prompt)
         saved_attachments = [
             {
-                "kind": "file" if row.get("kind") == "file" else "folder",
+                "kind": "image" if row.get("kind") == "image" else ("file" if row.get("kind") == "file" else "folder"),
                 "name": row.get("name") or "",
                 "entries": list(row.get("entries") or []),
                 "truncated": bool(row.get("truncated")),
@@ -1384,6 +1425,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if skill_id:
                     result = skills.get(skill_id).run(prompt, status, device_id=device_id, no_model=NO_MODEL)
+                elif expenses:
+                    result = expense.run_expense(
+                        prompt,
+                        status,
+                        device_id=device_id,
+                        no_model=NO_MODEL,
+                        photo=photo,
+                        photo_name=photo_name,
+                    )
                 elif job:
                     result = career.run_job(prompt, status, device_id=device_id, no_model=NO_MODEL)
                 elif update_profile:
@@ -1625,10 +1675,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "one_file"})
                 return
             label = label or Path(files[0][0]).name
+        elif kind == "image":
+            if len(files) != 1:
+                self._send_json(400, {"ok": False, "error": "one_file"})
+                return
+            label = label or Path(files[0][0]).name
         else:
             label = label or "Folder"
         try:
-            result = career.store_files(files, label=label, kind=kind)
+            if kind == "image":
+                result = career.store_image(files, label=label)
+            else:
+                result = career.store_files(files, label=label, kind=kind)
         except ValueError as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
             return

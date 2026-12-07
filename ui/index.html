@@ -280,24 +280,161 @@
     .artifact-btn:hover { background: #383838; }
     .artifact-btn:active { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
     .artifact-btn:disabled { opacity: 0.45; cursor: default; }
+    #attach-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 8px 0 0;
+    }
+    #attach-strip[hidden] { display: none !important; }
+    .attach-chip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 28px;
+      color: var(--text);
+      font-size: 13px;
+    }
+    .attach-chip[hidden] { display: none !important; }
+    .attach-chip > i { color: var(--accent); width: 16px; text-align: center; }
+    #chip-photo > i { margin-left: 0.7rem; }
+    .attach-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip-clear {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      margin-left: auto;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      flex: 0 0 28px;
+    }
+    .chip-clear:hover { color: var(--text); }
     #composer {
       display: flex;
       gap: 8px;
       margin-top: 12px;
     }
-    #prompt {
+    #prompt-box {
+      position: relative;
       flex: 1;
-      resize: vertical;
+      min-width: 0;
+      display: flex;
+      align-items: center;
       min-height: 48px;
-      max-height: 160px;
       background: var(--bg);
-      color: var(--text);
       border: 1px solid #4a4a4a;
       border-radius: 14px;
-      padding: 10px 12px;
-      font: inherit;
+      padding: 0 4px 0 0;
     }
-    #prompt:focus { outline: none; border-color: #6a6a6a; }
+    #prompt-box:focus-within { border-color: #6a6a6a; }
+    #prompt {
+      display: block;
+      flex: 1;
+      min-width: 0;
+      resize: none;
+      min-height: 0;
+      max-height: 160px;
+      background: transparent;
+      color: var(--text);
+      border: 0;
+      border-radius: 14px;
+      padding: 2.5px 8px 2.5px 12px;
+      font: inherit;
+      line-height: 1.35;
+      overflow-x: hidden;
+      overflow-y: hidden;
+    }
+    #prompt:focus { outline: none; }
+    #prompt-tools {
+      position: static;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 0;
+    }
+    #prompt-tools button {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    #prompt-tools button:hover,
+    #prompt-tools button[aria-expanded="true"] { color: var(--text); background: #2a2a2a; }
+    #camera-btn[hidden] { display: none !important; }
+    #clip-menu {
+      position: absolute;
+      right: 40px;
+      bottom: calc(100% - 2px);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--panel);
+      border: 1px solid #4a4a4a;
+      border-radius: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      z-index: 6;
+    }
+    #clip-menu[hidden] { display: none !important; }
+    #clip-menu button {
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border: 0;
+      border-radius: 10px;
+      background: #2a2a2a;
+      color: var(--text);
+      cursor: pointer;
+    }
+    #clip-menu button:hover { background: #383838; }
+    #clip-menu i { font-size: 16px; }
+    html.no-dir-picker #clip-folder { display: none !important; }
+    #camera-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      background: #000;
+    }
+    #camera-overlay[hidden] { display: none !important; }
+    #camera-video {
+      flex: 1;
+      width: 100%;
+      object-fit: cover;
+      background: #000;
+    }
+    #camera-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 16px max(16px, env(safe-area-inset-bottom));
+    }
+    #camera-cancel {
+      background: transparent;
+      color: #fff;
+      border: 0;
+      font: inherit;
+      cursor: pointer;
+    }
+    #camera-shutter {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 4px solid #fff;
+      background: #c8a45a;
+      cursor: pointer;
+    }
     #send {
       min-width: 88px;
       background: linear-gradient(180deg, #d4b56e 0%, #c8a45a 100%);
@@ -338,7 +475,7 @@
       margin: 0;
       min-height: 32px;
     }
-    #coding-label, #web-label, #job-label, #update-label, #gmail-label, #calendar-label,
+    #coding-label, #web-label, #job-label, #update-label, #expenses-label, #gmail-label, #calendar-label,
     #skill-checks label { cursor: pointer; white-space: nowrap; }
     #skill-checks { display: contents; }
     .field { display: none; }
@@ -357,10 +494,6 @@
     .pick:hover { background: #383838; }
     .pick:active { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
     .field.picked > .pick { display: none; }
-    #task-row.has-attachment #file-wrap:not(.picked),
-    #task-row.has-attachment #attach-wrap:not(.picked) { display: none; }
-    #task-row > #attach-wrap.picked,
-    #task-row > #file-wrap.picked { margin-left: 12px; }
     .clear-pick {
       display: none;
       align-items: center;
@@ -454,12 +587,14 @@
     #thread {
       flex: 1;
       min-width: 0;
-      background: var(--bg);
+      background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239a9a9a' d='M2.2 4.2L6 8l3.8-3.8'/%3E%3C/svg%3E") no-repeat right 8px center;
       color: var(--text);
       border: 1px solid #4a4a4a;
       border-radius: 10px;
-      padding: 6px 10px;
+      padding: 6px 26px 6px 10px;
       font: inherit;
+      appearance: none;
+      -webkit-appearance: none;
     }
     .notebook-help {
       position: relative;
@@ -542,7 +677,6 @@
       flex-direction: column;
     }
     #tools-toggle { display: none; }
-    html.no-dir-picker #attach-wrap,
     html.no-dir-picker #seed-wrap { display: none !important; }
     html.compact, html.compact body {
       height: var(--app-height, 100dvh);
@@ -575,7 +709,7 @@
       gap: 8px;
       width: 100%;
       min-height: 44px;
-      margin: 0;
+      margin: 0.5rem 0 0;
       padding: 8px 12px;
       background: linear-gradient(180deg, #323232 0%, #262626 100%);
       color: var(--text);
@@ -625,8 +759,9 @@
     }
     html.compact .clear-pick { width: 44px; height: 44px; flex-basis: 44px; }
     html.compact .pick-list { max-width: 100%; }
-    html.compact #task-row > #attach-wrap.picked,
-    html.compact #task-row > #file-wrap.picked { margin-left: 0; }
+    html.compact .chip-clear { width: 44px; height: 44px; flex-basis: 44px; }
+    html.compact #attach-strip { order: 3; margin-top: 0; }
+    html.compact #prompt-tools button { width: 44px; height: 44px; }
     html.compact #repo-wrap {
       min-width: 0;
       flex: 1 1 100%;
@@ -637,18 +772,18 @@
       font-size: 16px;
     }
     html.compact #composer {
-      order: 3;
+      order: 4;
       margin-top: 0;
       align-items: stretch;
     }
     html.compact #tools-toggle { order: 0; }
     html.compact #tools { order: 1; }
     html.compact #notebook-row { order: 2; }
+    html.compact #prompt-box { min-height: 44px; padding-right: 0; }
     html.compact #prompt {
-      min-height: 44px;
       max-height: 120px;
       font-size: 16px;
-      resize: none;
+      padding: 10px 8px 10px 12px;
     }
     html.compact #send {
       min-width: 72px;
@@ -682,6 +817,7 @@
     <label id="coding-label" for="coding"><input type="checkbox" id="coding"> Coding</label>
     <label id="job-label" for="job" title="The message is the job description. Writes a resume, cover letter, and match summary from your profile."><input type="checkbox" id="job"> Job application</label>
     <label id="update-label" for="update" title="The attached resume is the source. The message is an optional instruction."><input type="checkbox" id="update"> Update profile</label>
+    <label id="expenses-label" for="expenses" title="Log a bill or a loan. Use the camera in the message box for a receipt, or type the details. Photos are read on this computer and are not stored."><input type="checkbox" id="expenses"> Expenses</label>
     <span id="skill-checks"></span>
     <div id="repo-wrap">
       <label for="repo">GitHub</label>
@@ -693,18 +829,6 @@
       <button type="button" class="clear-pick" data-clear="seed" aria-label="Clear selected project folder" title="Clear selected project folder"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       <input id="seed-input" type="file" webkitdirectory directory multiple hidden>
     </div>
-    <div id="attach-wrap" class="field open">
-      <button type="button" class="pick" id="attach-btn">Select folder</button>
-      <div id="attach-name" class="pick-list"></div>
-      <button type="button" class="clear-pick" data-clear="folder" aria-label="Clear selected folder" title="Clear selected folder"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      <input id="attach-input" type="file" webkitdirectory directory multiple hidden>
-    </div>
-    <div id="file-wrap" class="field open">
-      <button type="button" class="pick" id="file-btn">Select file</button>
-      <div id="file-name" class="pick-list"></div>
-      <button type="button" class="clear-pick" data-clear="file" aria-label="Clear selected file" title="Clear selected file"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.html" hidden>
-    </div>
   </div>
   <div id="account-row">
     <label id="web-label" for="web" title="Live web search"><input type="checkbox" id="web"> Web</label>
@@ -712,9 +836,56 @@
     <label id="calendar-label" for="calendar" title="Read and change Google Calendar"><input type="checkbox" id="calendar"> Calendar</label>
   </div>
     </div>
+  <div id="attach-strip" hidden>
+    <div class="attach-chip" id="chip-file" hidden>
+      <i class="fa-regular fa-file" aria-hidden="true"></i>
+      <span id="chip-file-name"></span>
+      <button type="button" class="chip-clear" data-clear="file" aria-label="Clear file"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="attach-chip" id="chip-folder" hidden>
+      <i class="fa-solid fa-folder" aria-hidden="true"></i>
+      <span id="chip-folder-name"></span>
+      <button type="button" class="chip-clear" data-clear="folder" aria-label="Clear folder"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="attach-chip" id="chip-photo" hidden>
+      <i class="fa-solid fa-image" aria-hidden="true"></i>
+      <span>1 image selected</span>
+      <button type="button" class="chip-clear" data-clear="photo" aria-label="Clear image"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+  </div>
   <div id="composer">
-    <textarea id="prompt" placeholder="Ask something" rows="2"></textarea>
+    <div id="prompt-box">
+      <textarea id="prompt" placeholder="Ask something" rows="1"></textarea>
+      <div id="prompt-tools">
+        <button type="button" id="clip-btn" aria-label="Attach a file or folder" aria-expanded="false" aria-haspopup="true" title="Attach a file or folder">
+          <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
+        </button>
+        <button type="button" id="camera-btn" aria-label="Take a photo" title="Take a photo">
+          <i class="fa-solid fa-camera" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="clip-menu" hidden>
+        <button type="button" id="clip-file" title="Select file" aria-label="Select file">
+          <i class="fa-regular fa-file" aria-hidden="true"></i>
+        </button>
+        <button type="button" id="clip-folder" title="Select folder" aria-label="Select folder">
+          <i class="fa-solid fa-folder" aria-hidden="true"></i>
+        </button>
+      </div>
+    </div>
     <button id="send" type="button">Send</button>
+  </div>
+  <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.html" hidden>
+  <input id="attach-input" type="file" webkitdirectory directory multiple hidden>
+  <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
+  <input id="photo-pick-input" type="file" accept="image/*" hidden>
+  <div id="camera-overlay" hidden>
+    <video id="camera-video" autoplay playsinline muted></video>
+    <div id="camera-bar">
+      <button type="button" id="camera-cancel">Cancel</button>
+      <button type="button" id="camera-shutter" aria-label="Take picture"></button>
+      <span style="width:64px"></span>
+    </div>
   </div>
   <div id="notebook-row">
     <label for="thread">Notebook</label>
@@ -739,6 +910,15 @@
     const codingEl = document.getElementById("coding");
     const jobEl = document.getElementById("job");
     const updateEl = document.getElementById("update");
+    const expensesEl = document.getElementById("expenses");
+    const photoInput = document.getElementById("photo-input");
+    const photoPickInput = document.getElementById("photo-pick-input");
+    const fileInput = document.getElementById("file-input");
+    const folderInput = document.getElementById("attach-input");
+    const clipBtn = document.getElementById("clip-btn");
+    const clipMenu = document.getElementById("clip-menu");
+    const cameraBtn = document.getElementById("camera-btn");
+    const attachStrip = document.getElementById("attach-strip");
     const skillChecks = document.getElementById("skill-checks");
     let skillRows = [];
     const webEl = document.getElementById("web");
@@ -750,13 +930,15 @@
     const repoEl = document.getElementById("repo");
     const repoWrap = document.getElementById("repo-wrap");
     const seedWrap = document.getElementById("seed-wrap");
-    const attachWrap = document.getElementById("attach-wrap");
-    const fileWrap = document.getElementById("file-wrap");
     const dockEl = document.getElementById("dock");
     const toolsToggleEl = document.getElementById("tools-toggle");
     let folderUpload = null;
     let fileUpload = null;
     let seedUpload = null;
+    let fileHandle = null;
+    let folderHandle = null;
+    let seedHandle = null;
+    const held = { file: null, folder: null, seed: null, photo: null };
 
     function selectedSkill() {
       const row = skillRows.find((item) => item.input.checked);
@@ -774,31 +956,40 @@
         jobEl.checked = false;
         codingEl.checked = false;
         updateEl.checked = false;
+        expensesEl.checked = false;
       } else if (prefer === "job") {
         clearSkills("");
         codingEl.checked = false;
         updateEl.checked = false;
+        expensesEl.checked = false;
       } else if (prefer === "coding") {
         jobEl.checked = false;
         clearSkills("");
+        expensesEl.checked = false;
       } else if (prefer === "update") {
         jobEl.checked = false;
         clearSkills("");
         codingEl.checked = false;
+        expensesEl.checked = false;
+      } else if (prefer === "expenses") {
+        jobEl.checked = false;
+        codingEl.checked = false;
+        updateEl.checked = false;
+        clearSkills("");
       }
       const skillOn = Boolean(selectedSkill());
-      if (jobEl.checked || skillOn || updateEl.checked) {
+      const expenses = expensesEl.checked;
+      if (jobEl.checked || skillOn || updateEl.checked || expenses) {
         webEl.checked = false;
         gmailEl.checked = false;
         calendarEl.checked = false;
       }
       const coding = codingEl.checked;
-      const job = jobEl.checked;
-      const update = updateEl.checked;
       repoWrap.classList.toggle("open", coding);
       seedWrap.classList.toggle("open", coding);
-      attachWrap.classList.toggle("open", !job && !update && !skillOn);
-      fileWrap.classList.toggle("open", !job && !skillOn);
+      promptEl.placeholder = expenses
+        ? "Who, what, or extra notes (optional if you have a photo)"
+        : "Ask something";
       refreshToolsToggle();
     }
 
@@ -818,6 +1009,7 @@
       if (codingEl.checked) bits.push("Coding");
       if (jobEl.checked) bits.push("Job");
       if (updateEl.checked) bits.push("Update");
+      if (expensesEl.checked) bits.push("Expenses");
       const skill = selectedSkill();
       if (skill) {
         const row = skillRows.find((item) => item.id === skill);
@@ -826,8 +1018,9 @@
       if (webEl.checked) bits.push("Web");
       if (gmailEl.checked) bits.push("Gmail");
       if (calendarEl.checked) bits.push("Calendar");
-      if (fileWrap.classList.contains("picked")) bits.push("File");
-      if (attachWrap.classList.contains("picked")) bits.push("Folder");
+      if (held.file || fileHandle) bits.push("File");
+      if (held.photo) bits.push("Photo");
+      if (held.folder || folderHandle) bits.push("Folder");
       if (seedWrap.classList.contains("picked")) bits.push("Project");
       if (threadEl.value) bits.push("Notebook");
       label.textContent = bits.length ? bits.join(" · ") : "Options";
@@ -836,6 +1029,7 @@
     codingEl.addEventListener("change", () => { syncModes(codingEl.checked ? "coding" : ""); rememberUpdate(); });
     jobEl.addEventListener("change", () => { syncModes(jobEl.checked ? "job" : ""); rememberUpdate(); });
     updateEl.addEventListener("change", () => { syncModes(updateEl.checked ? "update" : ""); rememberUpdate(); });
+    expensesEl.addEventListener("change", () => { syncModes(expensesEl.checked ? "expenses" : ""); rememberUpdate(); });
 
     function mountSkills(list) {
       skillChecks.innerHTML = "";
@@ -878,6 +1072,12 @@
         html: "fa-file-code",
         py: "fa-file-code",
         json: "fa-file-code",
+        jpg: "fa-image",
+        jpeg: "fa-image",
+        png: "fa-image",
+        webp: "fa-image",
+        heic: "fa-image",
+        heif: "fa-image",
       };
       return icons[ext] || "fa-file";
     }
@@ -904,7 +1104,7 @@
     function appendSelection(host, item) {
       if (!host || !item) return;
       const entries = item.entries || [];
-      if (item.kind === "file") {
+      if (item.kind === "file" || item.kind === "image") {
         const name = (entries[0] && entries[0].name) || item.name || "file";
         host.appendChild(fileLine(name, false));
         return;
@@ -927,13 +1127,8 @@
     function showSelection(el, item) {
       const field = el && el.closest ? el.closest(".field") : null;
       if (field) field.classList.toggle("picked", Boolean(item));
-      const row = document.getElementById("task-row");
-      if (row) {
-        const fileOn = document.getElementById("file-wrap").classList.contains("picked");
-        const folderOn = document.getElementById("attach-wrap").classList.contains("picked");
-        row.classList.toggle("has-attachment", fileOn || folderOn);
-      }
       refreshToolsToggle();
+      if (!el) return;
       el.replaceChildren();
       if (!item) return;
       if (item.kind !== "folder") {
@@ -1019,9 +1214,6 @@
       }
       return count;
     }
-    let fileHandle = null;
-    let folderHandle = null;
-    let seedHandle = null;
     let errorEl = null;
 
     function draftDb() {
@@ -1070,16 +1262,53 @@
     }
 
     function handleSlot(key) {
-      if (key === "file") return { get: () => fileHandle, set: (value) => { fileHandle = value; }, nameId: "file-name" };
-      if (key === "folder") return { get: () => folderHandle, set: (value) => { folderHandle = value; }, nameId: "attach-name" };
+      if (key === "file") return { get: () => fileHandle, set: (value) => { fileHandle = value; }, nameId: "chip-file-name" };
+      if (key === "folder") return { get: () => folderHandle, set: (value) => { folderHandle = value; }, nameId: "chip-folder-name" };
       return { get: () => seedHandle, set: (value) => { seedHandle = value; }, nameId: "seed-name" };
     }
 
+    function folderLabel() {
+      if (held.folder && held.folder.length) {
+        const rel = held.folder[0].rel || "";
+        return rel.split(/[\\/]/)[0] || held.folder[0].file.name;
+      }
+      return (folderHandle && folderHandle.name) || "";
+    }
+
+    function refreshAttachStrip() {
+      const fileName = (held.file && held.file.name) || (fileHandle && fileHandle.name) || "";
+      const folderName = folderLabel();
+      const fileChip = document.getElementById("chip-file");
+      const folderChip = document.getElementById("chip-folder");
+      const photoChip = document.getElementById("chip-photo");
+      fileChip.hidden = !fileName;
+      document.getElementById("chip-file-name").textContent = fileName;
+      folderChip.hidden = !folderName;
+      let folderText = folderName;
+      if (folderName && held.folder) {
+        const count = held.folder.filter((item) => readableFileName(item.file.name)).length;
+        folderText = folderName + " · " + (count === 1 ? "1 file" : count + " files");
+      }
+      document.getElementById("chip-folder-name").textContent = folderText;
+      photoChip.hidden = !held.photo;
+      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden;
+      cameraBtn.hidden = Boolean(held.photo);
+      refreshToolsToggle();
+    }
+
     async function dropHandle(key) {
+      if (key === "photo") {
+        held.photo = null;
+        if (photoInput) photoInput.value = "";
+        if (photoPickInput) photoPickInput.value = "";
+        refreshAttachStrip();
+        return;
+      }
       const slot = handleSlot(key);
       slot.set(null);
       rememberHeld(key, null, null);
-      showSelection(document.getElementById(slot.nameId), null);
+      if (key === "seed") showSelection(document.getElementById(slot.nameId), null);
+      else refreshAttachStrip();
       try { await idbDelete(key); } catch (e) {}
     }
 
@@ -1087,8 +1316,6 @@
       handleSlot(key).set(handle);
       await idbPut(key, handle);
     }
-
-    const held = { file: null, folder: null, seed: null };
 
     function pickerAvailable() {
       return typeof window.showOpenFilePicker === "function" && typeof window.showDirectoryPicker === "function";
@@ -1104,14 +1331,24 @@
       const button = document.getElementById(buttonId);
       const input = document.getElementById(inputId);
       const nameEl = document.getElementById(nameId);
-      button.addEventListener("click", () => input.click());
+      if (button) button.addEventListener("click", () => input.click());
+      bindHeldInput(input, key, nameEl);
+    }
+
+    function bindHeldInput(input, key, nameEl) {
+      if (!input) return;
       input.addEventListener("change", async () => {
         const files = [...(input.files || [])];
         if (!files.length) return;
         const label = (files[0].webkitRelativePath || "").split(/[\\/]/)[0] || files[0].name;
         if (key === "file") {
+          await dropHandle("folder");
           rememberHeld(key, files[0], null);
-          showSelection(nameEl, { kind: "file", name: files[0].name, entries: [{ name: files[0].name }] });
+          refreshAttachStrip();
+        } else if (key === "folder") {
+          await dropHandle("file");
+          rememberHeld(key, null, files.map((file) => ({ file, rel: file.webkitRelativePath || file.name })));
+          refreshAttachStrip();
         } else {
           rememberHeld(key, null, files.map((file) => ({ file, rel: file.webkitRelativePath || file.name })));
           showSelection(nameEl, {
@@ -1167,7 +1404,8 @@
       const slot = handleSlot(key);
       const nameEl = document.getElementById(slot.nameId);
       if (!handle) {
-        showSelection(nameEl, null);
+        if (key === "seed") showSelection(nameEl, null);
+        else refreshAttachStrip();
         return;
       }
       let collected = null;
@@ -1178,8 +1416,15 @@
           await dropHandle(key);
           return;
         }
+        if (key === "folder") {
+          held.folder = (collected && collected.files) || [];
+          held.file = null;
+        }
+      } else if (key === "file") {
+        held.folder = null;
       }
-      showSelection(nameEl, selectionFromHandle(handle, collected));
+      if (key === "seed") showSelection(nameEl, selectionFromHandle(handle, collected));
+      else refreshAttachStrip();
     }
 
     function unavailable(message) {
@@ -1255,11 +1500,118 @@
       await showHandle(key, handle);
     }
 
+    function closeClipMenu() {
+      if (!clipMenu) return;
+      clipMenu.hidden = true;
+      if (clipBtn) clipBtn.setAttribute("aria-expanded", "false");
+    }
+
+    function setPhoto(file) {
+      if (!file) return;
+      held.photo = file;
+      closeClipMenu();
+      refreshAttachStrip();
+    }
+
+    function pickImageFile() {
+      const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      if (coarse && photoInput) photoInput.click();
+      else if (photoPickInput) photoPickInput.click();
+      else if (photoInput) photoInput.click();
+    }
+
+    function stopCamera() {
+      const overlay = document.getElementById("camera-overlay");
+      const video = document.getElementById("camera-video");
+      const stream = video && video.srcObject;
+      if (stream && stream.getTracks) stream.getTracks().forEach((track) => track.stop());
+      if (video) video.srcObject = null;
+      if (overlay) overlay.hidden = true;
+    }
+
+    async function openCamera() {
+      if (held.photo) return;
+      closeClipMenu();
+      const overlay = document.getElementById("camera-overlay");
+      const video = document.getElementById("camera-video");
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !overlay || !video) {
+        pickImageFile();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        video.srcObject = stream;
+        overlay.hidden = false;
+        try { await video.play(); } catch (e) {}
+      } catch (err) {
+        pickImageFile();
+      }
+    }
+
+    function takePicture() {
+      const video = document.getElementById("camera-video");
+      if (!video || !video.videoWidth) {
+        stopCamera();
+        pickImageFile();
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      canvas.toBlob((blob) => {
+        stopCamera();
+        if (!blob) {
+          pickImageFile();
+          return;
+        }
+        setPhoto(new File([blob], "photo.jpg", { type: blob.type || "image/jpeg" }));
+      }, "image/jpeg", 0.92);
+    }
+
     function wirePickers() {
-      bindPick("file-btn", "file-input", "file-name", "file");
-      bindPick("attach-btn", "attach-input", "attach-name", "folder");
+      bindHeldInput(fileInput, "file");
+      bindHeldInput(folderInput, "folder");
       bindPick("seed-btn", "seed-input", "seed-name", "seed");
-      for (const button of document.querySelectorAll(".clear-pick")) {
+      function onPhotoFile(input) {
+        if (!input) return;
+        input.addEventListener("change", () => {
+          const file = input.files && input.files[0];
+          if (!file) return;
+          setPhoto(file);
+          input.value = "";
+        });
+      }
+      onPhotoFile(photoInput);
+      onPhotoFile(photoPickInput);
+      if (clipBtn) {
+        clipBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const open = clipMenu.hidden;
+          clipMenu.hidden = !open;
+          clipBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        });
+      }
+      document.getElementById("clip-file").addEventListener("click", () => {
+        closeClipMenu();
+        fileInput.click();
+      });
+      document.getElementById("clip-folder").addEventListener("click", () => {
+        closeClipMenu();
+        folderInput.click();
+      });
+      document.addEventListener("click", (ev) => {
+        if (!clipMenu.hidden && !clipMenu.contains(ev.target) && ev.target !== clipBtn && !clipBtn.contains(ev.target)) {
+          closeClipMenu();
+        }
+      });
+      cameraBtn.addEventListener("click", openCamera);
+      document.getElementById("camera-cancel").addEventListener("click", stopCamera);
+      document.getElementById("camera-shutter").addEventListener("click", takePicture);
+      for (const button of document.querySelectorAll(".clear-pick, .chip-clear")) {
         button.addEventListener("click", () => dropHandle(button.dataset.clear));
       }
     }
@@ -1273,6 +1625,7 @@
       try {
         const text = localStorage.getItem(DRAFT_KEY);
         if (text) promptEl.value = text;
+        fitPrompt();
         if (localStorage.getItem("mayavi-draft-update") === "1") updateEl.checked = true;
       } catch (e) {}
       syncModes();
@@ -1497,9 +1850,11 @@
       held.file = null;
       held.folder = null;
       held.seed = null;
+      held.photo = null;
       await dropHandle("file");
       await dropHandle("folder");
       await dropHandle("seed");
+      await dropHandle("photo");
     }
 
     function paintUser(prompt, attachments) {
@@ -1909,7 +2264,8 @@
       const prompt = promptEl.value.trim();
       const updating = updateEl.checked;
       const skillId = selectedSkill();
-      if ((!prompt && !updating && !skillId) || sendEl.disabled) return;
+      const loggingExpenses = expensesEl.checked;
+      if ((!prompt && !updating && !skillId && !(loggingExpenses && held.photo)) || sendEl.disabled) return;
       if (isCompact()) setToolsOpen(false);
       sendEl.disabled = true;
       clearError();
@@ -1931,9 +2287,17 @@
         showError(text);
       };
       try {
-        if (held.file && !jobEl.checked && !selectedSkill()) {
+        if (held.photo && !loggingExpenses) {
+          undo("Photo is only used with Expenses for now.");
+          return;
+        }
+        let photoUpload = null;
+        if (loggingExpenses && held.photo) {
+          photoUpload = await uploadPicked("/upload-photo", [{ file: held.photo, rel: held.photo.name }], held.photo.name);
+        }
+        if (held.file && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
           fileUpload = await uploadPicked("/upload-file", [{ file: held.file, rel: held.file.name }], held.file.name);
-        } else if (fileHandle && !jobEl.checked && !selectedSkill()) {
+        } else if (fileHandle && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
           try {
             fileUpload = await uploadHandle(fileHandle, "/upload-file");
           } catch (err) {
@@ -1944,10 +2308,10 @@
             return;
           }
         }
-        if (held.folder && !jobEl.checked && !updating && !selectedSkill()) {
+        if (held.folder && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) {
           const label = (held.folder[0].rel || "").split(/[\\/]/)[0] || held.folder[0].file.name;
           folderUpload = await uploadPicked("/upload-folder", held.folder.slice(0, 40), label);
-        } else if (folderHandle && !jobEl.checked && !updating && !selectedSkill()) {
+        } else if (folderHandle && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) {
           try {
             folderUpload = await uploadHandle(folderHandle, "/upload-folder");
           } catch (err) {
@@ -1977,11 +2341,13 @@
           return;
         }
         host = card("you");
-        if (fileUpload && !jobEl.checked && !selectedSkill()) appendSelection(host, fileUpload);
-        if (folderUpload && !jobEl.checked && !updating && !selectedSkill()) appendSelection(host, folderUpload);
+        if (photoUpload) appendSelection(host, photoUpload);
+        if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
+        if (folderUpload && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) appendSelection(host, folderUpload);
         if (codingEl.checked && seedUpload) appendSelection(host, seedUpload);
-        add("msg", prompt || (updating ? "Update profile" : ""), host);
+        add("msg", prompt || (updating ? "Update profile" : (loggingExpenses ? "Receipt" : "")), host);
         promptEl.value = "";
+        fitPrompt();
         setProgress("Working…", {});
         const res = await fetch("/turns", {
           method: "POST",
@@ -1991,15 +2357,17 @@
             thread_id: threadEl.value || null,
             coding: codingEl.checked,
             job: jobEl.checked,
+            expenses: loggingExpenses,
             skill: selectedSkill(),
             update_profile: updating,
-            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && !selectedSkill(),
-            gmail: gmailEl.checked && !gmailEl.disabled && !jobEl.checked && !updating && !selectedSkill(),
-            calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill(),
+            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
+            gmail: gmailEl.checked && !gmailEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
+            calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
             git_remote: codingEl.checked ? (repoEl.value || "").trim() : "",
             seed_id: codingEl.checked && seedUpload ? seedUpload.id : "",
-            folder_id: folderUpload && !jobEl.checked && !updating && !selectedSkill() ? folderUpload.id : "",
-            file_id: fileUpload && !jobEl.checked && !selectedSkill() ? fileUpload.id : "",
+            folder_id: folderUpload && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses ? folderUpload.id : "",
+            file_id: fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses ? fileUpload.id : "",
+            photo_id: loggingExpenses && photoUpload ? photoUpload.id : "",
           })),
         });
         if (res.status === 409) {
@@ -2018,6 +2386,12 @@
             skill_and_coding: "Use one skill or Coding, not both.",
             skill_and_job: "Use one skill or Job application, not both.",
             skill_and_update: "Use one skill or Update profile, not both.",
+            expenses_and_coding: "Use Expenses or Coding, not both.",
+            expenses_and_job: "Use Expenses or Job application, not both.",
+            expenses_and_update: "Use Expenses or Update profile, not both.",
+            expenses_and_skill: "Use Expenses or one skill, not both.",
+            unsupported_image: "Use a photo of the receipt (jpeg, png, webp, or heic).",
+            ocr_weights_missing: "Put Baidu Unlimited-OCR weights in models/UnlimitedOcr/.",
             many_skills: "Turn on one skill at a time.",
             unknown_skill: "That skill is not installed.",
             git_and_folder: "Use a GitHub URL or a project folder, not both.",
@@ -2111,6 +2485,7 @@
     const compactMq = window.matchMedia("(max-width: 640px), (max-height: 500px) and (max-width: 960px)");
     const onCompactChange = () => {
       syncPromptKeys();
+      fitPrompt();
       if (!isCompact()) setToolsOpen(false);
     };
     if (compactMq.addEventListener) compactMq.addEventListener("change", onCompactChange);
@@ -2138,7 +2513,16 @@
     }
 
     sendEl.addEventListener("click", send);
+    function fitPrompt() {
+      const cap = isCompact() ? 120 : 160;
+      promptEl.style.overflowY = "hidden";
+      promptEl.style.height = "auto";
+      const needed = promptEl.scrollHeight;
+      promptEl.style.height = Math.min(needed, cap) + "px";
+      if (needed > cap) promptEl.style.overflowY = "auto";
+    }
     promptEl.addEventListener("input", () => {
+      fitPrompt();
       try { localStorage.setItem(DRAFT_KEY, promptEl.value); } catch (e) {}
     });
     promptEl.addEventListener("keydown", (ev) => {

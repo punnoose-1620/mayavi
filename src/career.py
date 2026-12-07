@@ -7,6 +7,7 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import config
 import file_tools
@@ -18,10 +19,11 @@ import tenant
 
 N_CTX = 4096
 _DOC_EXT = {".pdf", ".docx", ".xlsx", ".txt", ".md", ".csv", ".html", ".py"}
+_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 _MAX_FILES = 40
 _MAX_FILE_BYTES = 20 * 1024 * 1024
 _TEXT_CAP = 80_000
-_UPLOADS: dict[str, dict[str, str]] = {}
+_UPLOADS: dict[str, dict[str, Any]] = {}
 _UPLOAD_LOCK = threading.Lock()
 _save_cloud = None
 _read_cloud = None
@@ -179,13 +181,74 @@ def store_files(items: list[tuple[str, bytes]], *, label: str, kind: str = "fold
     }
 
 
-def get_upload(upload_id: str) -> dict[str, str] | None:
+def get_upload(upload_id: str) -> dict[str, Any] | None:
     key = str(upload_id or "").strip()
     if not key:
         return None
     with _UPLOAD_LOCK:
         row = _UPLOADS.get(key)
     return dict(row) if row else None
+
+
+def drop_upload(upload_id: str) -> None:
+    key = str(upload_id or "").strip()
+    if not key:
+        return
+    with _UPLOAD_LOCK:
+        row = _UPLOADS.pop(key, None)
+    if not isinstance(row, dict):
+        return
+    row.pop("blob", None)
+
+
+def store_image(items: list[tuple[str, bytes]], *, label: str) -> dict:
+    """Keep one receipt photo in RAM. Bytes are dropped after the expenses turn."""
+    if len(items) != 1:
+        raise ValueError("one_file")
+    rel, blob = items[0]
+    if not blob:
+        raise ValueError("unsupported_image")
+    if len(blob) > _MAX_FILE_BYTES:
+        raise ValueError("file_too_large")
+    name = Path(rel).name or "receipt.jpg"
+    suffix = Path(name).suffix.lower()
+    if suffix not in _IMAGE_EXT and not _looks_like_image(blob):
+        raise ValueError("unsupported_image")
+    upload_id = secrets.token_hex(8)
+    with _UPLOAD_LOCK:
+        _UPLOADS[upload_id] = {
+            "name": label or name,
+            "kind": "image",
+            "listing": "",
+            "body": "",
+            "blob": blob,
+            "entries": [{"name": name}],
+            "truncated": False,
+        }
+    return {
+        "ok": True,
+        "id": upload_id,
+        "name": label or name,
+        "kind": "image",
+        "listing": "",
+        "entries": [{"name": name}],
+        "truncated": False,
+        "files": 1,
+    }
+
+
+def _looks_like_image(blob: bytes) -> bool:
+    if blob[:3] == b"\xff\xd8\xff":
+        return True
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return True
+    if blob[4:8] == b"ftyp" and blob[8:12] in {b"heic", b"heif", b"mif1", b"msf1", b"avif"}:
+        return True
+    if blob[:2] in {b"BM", b"II", b"MM"}:
+        return True
+    return False
 
 
 def text_from_folder(folder: str) -> tuple[str, str]:

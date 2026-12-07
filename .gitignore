@@ -228,6 +228,10 @@ __marimo__/
 !/runtime/input/.gitkeep
 /models/*
 !/models/.gitkeep
+!/models/UnlimitedOcr/
+/models/UnlimitedOcr/**
+!/models/UnlimitedOcr/.gitkeep
+!/models/UnlimitedOcr/README.txt
 token_google_*.json
 token_ms_*.json
 createdIndex.json
