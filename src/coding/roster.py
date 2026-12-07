@@ -20,12 +20,12 @@ ROLES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 
 # Packs each role may see, intersected with what the run actually mounted.
 ROLE_PACKS: dict[str, tuple[str, ...]] = {
-    "manager": ("board.live", "board.committee", "ui", "git", "web", "mail", "calendar"),
-    "coder": ("sandbox.read", "sandbox.write", "board.live", "board.committee", "ui", "code_graph"),
-    "tester": ("sandbox.read", "sandbox.exec", "board.live", "board.committee", "ui"),
-    "critique": ("sandbox.read", "board.live", "board.committee", "ui", "code_graph"),
-    "evaluator": ("board.live", "board.committee", "ui"),
-    "documenter": ("sandbox.read", "board.live", "board.committee", "ui"),
+    "manager": ("board.live", "board.committee", "ui", "git", "web", "mail", "calendar", "notebooks"),
+    "coder": ("sandbox.read", "sandbox.write", "board.live", "board.committee", "ui", "code_graph", "notebooks"),
+    "tester": ("sandbox.read", "sandbox.exec", "board.live", "board.committee", "ui", "notebooks"),
+    "critique": ("sandbox.read", "board.live", "board.committee", "ui", "code_graph", "notebooks"),
+    "evaluator": ("board.live", "board.committee", "ui", "notebooks"),
+    "documenter": ("sandbox.read", "board.live", "board.committee", "ui", "notebooks"),
 }
 
 

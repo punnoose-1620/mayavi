@@ -107,6 +107,9 @@ def refresh_paths() -> None:
         (_SRC_DIR / "logger.py").resolve(),
         (_SRC_DIR / "database.py").resolve(),
         (_SRC_DIR / "persist.py").resolve(),
+        (_SRC_DIR / "persist_notebooks.py").resolve(),
+        (_SRC_DIR / "persist_queue.py").resolve(),
+        (_SRC_DIR / "health.py").resolve(),
         (_SRC_DIR / "prompts").resolve(),
     ]
     if MODELS_DIR is not None:
@@ -154,6 +157,18 @@ def use_temp(root: Path, *, allow_hf: bool = False) -> None:
     MODELS_JSON = manifest
     _ensure_dirs()
     refresh_paths()
+    try:
+        import health
+
+        health.reset()
+    except Exception:
+        pass
+    try:
+        import persist
+
+        persist.bind_handle(None)
+    except Exception:
+        pass
     try:
         import memory
 

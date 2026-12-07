@@ -161,6 +161,13 @@ def _node_missing() -> dict:
     return _result("This step runs a career-ops Node script. Install Node.js and try again.")
 
 
+def _offline_wan() -> dict:
+    return _result(
+        "Internet is off. Career-ops can still score a pasted job description, summarize the tracker, "
+        "and draft a cover from pasted text. Checking a job URL and scanning portals need the internet."
+    )
+
+
 def _write(device_id: str, filename: str, body: str) -> list[dict[str, str]]:
     return host.write_text(device_id, _SKILL_ID, filename, body)
 
@@ -256,6 +263,11 @@ def run_turn(
     runner = node or host.run_node
     located = find_root() if root is None else root
     needs_checkout = kind in {"url", "scan"} or (kind == "cover" and mode.get("url") and not mode.get("text"))
+    if needs_checkout:
+        import health
+
+        if not health.require_net():
+            return _offline_wan()
     if needs_checkout and located is None:
         return _missing_root()
 

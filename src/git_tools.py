@@ -163,7 +163,17 @@ def git_commit(message: str, agent_id: str | None = None) -> dict[str, Any]:
 
 
 def git_push(agent_id: str | None = None) -> dict[str, Any]:
+    import health
+
     run, aid = _need(agent_id)
+    if not health.require_net():
+        return logger.finish(
+            event="tool",
+            tool="git_push",
+            run_id=None if run is None else run.run_id,
+            agent_name=aid,
+            result=_public(False, error="offline"),
+        )
     if run is None or run.keep_path is None:
         return logger.finish(
             event="tool",

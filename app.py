@@ -32,6 +32,7 @@ import config
 import skills
 import executor
 import formatter
+import health
 import logger
 import main
 import models
@@ -136,13 +137,20 @@ def rotate_ui_session() -> None:
 
 
 def read_history(device_id: str) -> list[dict[str, Any]]:
-    file_turns = _read_jsonl_history(device_id)
+    cloud = persist.read_turns(device_id) or []
     if persist.ready():
-        persist.import_turns(device_id, file_turns)
-        cloud = persist.read_turns(device_id)
-        if cloud is not None:
-            return [_with_stored_documents(turn, device_id) for turn in cloud]
-    return [_with_stored_documents(turn, device_id) for turn in file_turns]
+        return [_with_stored_documents(turn, device_id) for turn in cloud]
+    file_turns = _read_jsonl_history(device_id)
+    seen = {str(turn.get("run_id") or turn.get("id") or "") for turn in cloud}
+    merged = list(cloud)
+    for turn in file_turns:
+        rid = str(turn.get("run_id") or turn.get("id") or "")
+        if rid and rid in seen:
+            continue
+        merged.append(turn)
+        if rid:
+            seen.add(rid)
+    return [_with_stored_documents(turn, device_id) for turn in merged]
 
 
 def _read_jsonl_history(device_id: str) -> list[dict[str, Any]]:
@@ -175,7 +183,7 @@ def _is_pdf_doc(doc: dict[str, Any]) -> bool:
 def _with_stored_documents(turn: dict[str, Any], device_id: str) -> dict[str, Any]:
     blob = dict(turn)
     rid = str(blob.get("run_id") or blob.get("id") or "").strip()
-    stored = persist.list_documents(rid, device_id) if persist.ready() else []
+    stored = persist.list_documents(rid, device_id) if rid else []
     existing = [item for item in (blob.get("documents") or []) if isinstance(item, dict)]
     if stored:
         rest = [item for item in existing if not _is_pdf_doc(item)]
@@ -185,7 +193,7 @@ def _with_stored_documents(turn: dict[str, Any], device_id: str) -> dict[str, An
 
 def _store_turn_pdfs(device_id: str, run_id: str, documents: list[Any]) -> list[dict[str, Any]]:
     rows = [item for item in documents if isinstance(item, dict)]
-    if not persist.ready() or not run_id:
+    if not run_id:
         return rows
     out: list[dict[str, Any]] = []
     for item in rows:
@@ -477,13 +485,9 @@ def append_turn(turn: dict[str, Any], device_id: str) -> None:
     if folder is None:
         return
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "session.jsonl"
     row = dict(turn)
     row.setdefault("device", device_id)
     persist.write_turn(device_id, row)
-    with _SESSION_LOCK:
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     try:
         import memory
 
@@ -917,12 +921,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/models":
             self._send_json(200, {"ok": True, "models": models.loadable_models()})
             return
+        if path == "/health":
+            self._send_json(200, health.snapshot())
+            return
         if path == "/web-status":
-            self._send_json(200, search.status())
+            data = search.status()
+            if health.serving():
+                health.set_net(bool(data.get("online")), str(data.get("reason") or ""))
+            self._send_json(200, data)
             return
         if path == "/google-status":
             ready = google_account_ready()
-            self._send_json(200, {"available": ready, "reason": "" if ready else "not_configured"})
+            online = (not health.serving()) or health.net_up()
+            available = ready and online
+            reason = "" if available else ("not_configured" if not ready else "offline")
+            self._send_json(200, {"available": available, "reason": reason})
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -968,6 +981,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "missing_device"})
             return
         device = found.id
+        persist.ensure_connected()
         prompt = str((body or {}).get("prompt") or "").strip()
         wanted = str((body or {}).get("thread_id") or "").strip() or None
         coding = bool((body or {}).get("coding"))
@@ -1230,6 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "missing_device"})
             return
         device = found.id
+        persist.ensure_connected()
         agent_name = str((body or {}).get("agent") or "").strip()
         prompt = str((body or {}).get("user") or (body or {}).get("prompt") or "").strip()
         extra = str((body or {}).get("system") or "").strip()
@@ -1477,6 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "missing_device"})
             return
         device = found.id
+        persist.ensure_connected()
         run_id = str((body or {}).get("run_id") or "").strip()
         turn = find_turn(run_id, device)
         if turn is None:
@@ -1635,6 +1651,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "missing_device"})
             return
         device = found.id
+        persist.ensure_connected()
         data = (body or {}).get("profile")
         if not isinstance(data, dict):
             self._send_json(400, {"ok": False, "error": "bad_profile"})
@@ -1903,13 +1920,12 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
     global NO_MODEL
     NO_MODEL = no_model
     rotate_ui_session()
-    mongo = persist.connect()
-    if mongo.get("ok"):
-        print("mongo: on", flush=True)
-        career.bind_cloud(save=persist.save_profile, read=persist.read_profile)
-        logger.add_listener(persist.write_audit)
-    else:
-        print(f"mongo: off ({mongo.get('error')})", flush=True)
+    persist.connect()
+    career.bind_cloud(save=persist.save_profile, read=persist.read_profile)
+    logger.add_listener(persist.write_audit)
+    flags = health.start()
+    print(f"mongo: {'on' if flags.get('mongo') else 'off'}" + ("" if flags.get("mongo") else f" ({flags.get('mongo_reason') or 'unavailable'})"), flush=True)
+    print(f"net: {'on' if flags.get('net') else 'off'}", flush=True)
     try:
         import memory
 

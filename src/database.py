@@ -14,6 +14,7 @@ AUDIT_COLLECTION_NAME = "audit"
 LOG_COLLECTION_NAME = "logs"
 DOCUMENTS_COLLECTION_NAME = "documents"
 PROFILE_COLLECTION_NAME = "profiles"
+NOTEBOOK_COLLECTION_NAME = "notebooks"
 
 COLLECTION_NAMES = frozenset(
     {
@@ -21,6 +22,7 @@ COLLECTION_NAMES = frozenset(
         LOG_COLLECTION_NAME,
         DOCUMENTS_COLLECTION_NAME,
         PROFILE_COLLECTION_NAME,
+        NOTEBOOK_COLLECTION_NAME,
     }
 )
 
@@ -35,7 +37,7 @@ def loadConnectionParamsFromEnv() -> dict[str, str]:
 
 
 def connectToDb(params: dict[str, str] | None = None) -> dict[str, Any]:
-    """Open a client and ping. Returns {ok, db, client} or {ok, error}."""
+    """Open a client and ping (10s cap). Returns {ok, db, client} or {ok, error}."""
     blob = dict(params or loadConnectionParamsFromEnv())
     uri = str(blob.get("uri") or "").strip()
     name = str(blob.get("database") or "").strip() or "mayavi"
@@ -47,7 +49,7 @@ def connectToDb(params: dict[str, str] | None = None) -> dict[str, Any]:
         return {"ok": False, "error": "pymongo_missing"}
     client = None
     try:
-        client = MongoClient(uri, serverSelectionTimeoutMS=8000, tz_aware=True)
+        client = MongoClient(uri, serverSelectionTimeoutMS=10000, tz_aware=True)
         client.admin.command("ping")
         return {"ok": True, "db": client[name], "client": client}
     except Exception as exc:

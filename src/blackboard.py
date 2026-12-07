@@ -274,50 +274,74 @@ def create_thread(
 
 def list_threads(device_id: str | None = None) -> list[dict[str, Any]]:
     """Durable notebooks (medium and large). Live committee boards are not listed."""
-    folder = _thread_dir(device_id)
-    if folder is None or not folder.is_dir():
-        return []
-    rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    paths = sorted(folder.glob("thr_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in paths:
-        blob = load_thread(path.stem, device_id=device_id)
-        if blob is None or blob["id"] in seen:
-            continue
-        seen.add(blob["id"])
-        rows.append(
-            {
-                "id": blob["id"],
-                "title": blob.get("title") or blob["id"],
-                "updated": blob.get("updated"),
-                "last_level": blob.get("last_level"),
-            }
-        )
-    return rows
+    return _list_cards(device_id, agents=False)
 
 
 def list_workbooks(device_id: str | None = None) -> list[dict[str, Any]]:
     """Human notebooks plus durable agent workbooks for that device."""
-    rows = list_threads(device_id)
+    return _list_cards(device_id, agents=True)
+
+
+def _list_cards(device_id: str | None, *, agents: bool) -> list[dict[str, Any]]:
+    did = tenant.parse_device_id(device_id)
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if did:
+        try:
+            import persist_notebooks
+
+            listed = persist_notebooks.getNotebooksByCreator(did)
+        except Exception:
+            listed = {"ok": False}
+        if listed.get("ok"):
+            for row in listed.get("notebooks") or []:
+                nid = str(row.get("id") or "").strip()
+                if not nid or nid in seen:
+                    continue
+                if not agents and is_agent_thread(nid):
+                    continue
+                if not agents and not nid.startswith("thr_"):
+                    continue
+                if agents and not (nid.startswith("thr_") or is_agent_thread(nid)):
+                    continue
+                seen.add(nid)
+                item = {
+                    "id": nid,
+                    "title": row.get("title") or nid,
+                    "updated": row.get("updated"),
+                }
+                if is_agent_thread(nid):
+                    item["agent"] = agent_slug(nid) or ""
+                rows.append(item)
     folder = _thread_dir(device_id)
-    if folder is None or not folder.is_dir():
-        return rows
-    seen = {row["id"] for row in rows}
-    paths = sorted(folder.glob("agent_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in paths:
-        blob = load_thread(path.stem, device_id=device_id)
-        if blob is None or blob["id"] in seen:
-            continue
-        seen.add(blob["id"])
-        rows.append(
-            {
+    if folder is not None and folder.is_dir():
+        names = ["thr_*.json"]
+        if agents:
+            names.append("agent_*.json")
+        paths = []
+        for pattern in names:
+            paths.extend(folder.glob(pattern))
+        paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in paths:
+            blob = _load_thread_file(path.stem, device_id=device_id)
+            if blob is None or blob["id"] in seen:
+                continue
+            try:
+                import persist as persist_mod
+            except Exception:
+                persist_mod = None
+            if persist_mod is not None and persist_mod.ready() and not blob.get("_pending_sync"):
+                continue
+            seen.add(blob["id"])
+            item = {
                 "id": blob["id"],
                 "title": blob.get("title") or blob["id"],
                 "updated": blob.get("updated"),
                 "last_level": blob.get("last_level"),
-                "agent": blob.get("agent") or "",
             }
-        )
+            if blob.get("agent"):
+                item["agent"] = blob.get("agent") or ""
+            rows.append(item)
     return rows
 
 
@@ -337,6 +361,28 @@ def resolve_workbook(device_id: str, workbook: str) -> dict[str, Any] | None:
 
 
 def load_thread(thread_id: str, device_id: str | None = None) -> dict[str, Any] | None:
+    did = tenant.parse_device_id(device_id)
+    tid = str(thread_id or "").strip()
+    if did and tid:
+        try:
+            import persist_notebooks
+
+            got = persist_notebooks.getNotebookContentById(tid, did)
+        except Exception:
+            got = {"ok": False}
+        if got.get("ok"):
+            blob = got.get("content")
+            if isinstance(blob, dict) and str(blob.get("id") or tid) == tid:
+                blob = dict(blob)
+                blob.pop("_pending_sync", None)
+                blob["id"] = tid
+                if got.get("title") and not blob.get("title"):
+                    blob["title"] = got["title"]
+                return blob
+    return _load_thread_file(tid, device_id=device_id)
+
+
+def _load_thread_file(thread_id: str, device_id: str | None = None) -> dict[str, Any] | None:
     path = _thread_path(thread_id, device_id=device_id)
     if path is None or not path.is_file():
         return None
@@ -362,7 +408,28 @@ def save_thread(thread: dict[str, Any]) -> Path:
     path = _thread_path(str(thread["id"]), device_id=device_id)
     if path is None:
         raise ValueError("bad_thread_id")
-    path.write_text(json.dumps(thread, indent=2), encoding="utf-8")
+    blob = dict(thread)
+    queued = True
+    if device_id:
+        try:
+            import persist_notebooks
+
+            existing = persist_notebooks.getNotebookContentById(str(blob["id"]), device_id)
+            if existing.get("ok"):
+                out = persist_notebooks.updateNotebookById(str(blob["id"]), device_id, blob)
+            else:
+                out = persist_notebooks.createNotebook(device_id, blob, notebook_id=str(blob["id"]))
+            queued = bool(out.get("queued")) or not out.get("ok")
+        except Exception:
+            queued = True
+    if queued:
+        blob["_pending_sync"] = True
+        path.write_text(json.dumps(blob, indent=2), encoding="utf-8")
+        return path
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
     return path
 
 

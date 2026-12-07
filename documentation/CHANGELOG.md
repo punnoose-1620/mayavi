@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.15] - 2026-12-07
+
+Durable Atlas writes go to Mongo when the cluster is up and to a local offline queue when it is not. A 6-hour host worker probes internet (`search.net_ok`) and Atlas (`connectToDb`, 10s), then flushes the queue using each row's original `time` / `created`. A failed flush leaves the local row. Header **Net** / **DB** flags come from `GET /health` (not `.env`). Web, Gmail, Calendar, Career-ops URL/scan, and `git_push` follow the Net flag; Career-ops stays usable offline with a yellow checkbox. Notebooks are stored in the `notebooks` collection when Atlas is up; factory workers get read-only `list_notebooks` / `get_notebook` (the host still creates and distills cards). Chat jsonl is no longer dual-written while Atlas is connected.
+
 ## [1.3.14] - 2026-12-07
 
 Patent–product relevance skill (`src/skills/patent_relevance.py`), registered in `skills.registry.load()`. UI checkbox via `GET /skills`; CLI via `python main.py --skill patent_relevance`. Paste one JSON object with patent metadata, claim features, and candidate products (`product_name` / `company` / `url`). The local GGUF returns JSON only: per-product `score`, label (`strong` / `plausible` / `weak` / `unrelated`), matched features, and a short rationale. Scoring is skeptical (feature overlap over brand fame; same-field cousins stay weak, not unrelated). No sibling checkout or extra env var is required.

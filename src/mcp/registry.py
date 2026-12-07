@@ -26,6 +26,7 @@ PACKS = (
     "board.committee",
     "ui",
     "code_graph",
+    "notebooks",
 )
 
 # Stdio may mount these without a live factory run. Jail/board stay factory-only.
@@ -46,6 +47,7 @@ BINDERS: dict[str, str] = {
     "board.committee": "mcp.board:bind_committee",
     "ui": "mcp.ui:bind",
     "code_graph": "mcp.code_graph:bind",
+    "notebooks": "mcp.notebooks:bind",
 }
 
 
@@ -80,6 +82,7 @@ def run_packs(run: Run) -> set[str]:
         out.add("calendar")
     if getattr(run, "job", False) or getattr(run, "update_profile", False) or str(run.shape or "") in {"job", "profile"}:
         out.add("profile")
+    out.add("notebooks")
     return out
 
 

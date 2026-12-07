@@ -102,9 +102,13 @@ def findFreeBusy(provider: str, time_min: str, time_max: str, attendees: list[st
 
 
 def _call(tool: str, provider: str, agent_id: str | None, **kwargs: Any) -> dict[str, Any]:
+    import health
+
     run, agent_id, denied = _gate(tool, provider, agent_id)
     if denied:
         return denied
+    if not health.require_net():
+        return _finish(tool, run, agent_id, {"ok": False, "error": "offline"}, provider=provider)
     if tool in SCAN_TOOLS and _looks_like_secret(kwargs):
         return _finish(tool, run, agent_id, {"ok": False, "error": "policy_deny"}, provider=provider)
     if tool in WRITE_TOOLS and provider == "both":

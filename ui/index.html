@@ -62,7 +62,26 @@
       font-weight: 600;
       letter-spacing: 0.04em;
       color: var(--muted);
+      flex: 1;
     }
+    #health-flags {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    .health-flag {
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #3a3a3a;
+      color: var(--muted);
+      user-select: none;
+    }
+    .health-flag.on { color: #8fdb9a; border-color: #2f6a3a; }
+    .health-flag.off { color: #e08a8a; border-color: #6a2f2f; }
+    #skill-checks label.warn-offline { color: #e6c35c; }
     #profile-btn {
       position: relative;
       display: inline-flex;
@@ -643,6 +662,10 @@
 <body>
   <header id="top">
     <h1>Mayavi - Your personal AI Assistant</h1>
+    <div id="health-flags" aria-label="Service status">
+      <span id="flag-net" class="health-flag" title="Internet">Net</span>
+      <span id="flag-mongo" class="health-flag" title="Database">DB</span>
+    </div>
     <a id="profile-btn" href="/profile" aria-label="View Profile">
       <i class="fa-solid fa-user" aria-hidden="true"></i>
       <span class="tip">View Profile</span>
@@ -820,6 +843,7 @@
       for (const skill of list || []) {
         const label = document.createElement("label");
         label.title = skill.title || "";
+        label.dataset.baseTitle = skill.title || "";
         const input = document.createElement("input");
         input.type = "checkbox";
         input.id = "skill-" + skill.id;
@@ -831,7 +855,7 @@
           rememberUpdate();
         });
         skillChecks.appendChild(label);
-        skillRows.push({ id: skill.id, input });
+        skillRows.push({ id: skill.id, input, label });
       }
     }
     syncModes();
@@ -2159,7 +2183,7 @@
           label.classList.toggle("disabled", !on);
           label.title = on
             ? (box === gmailEl ? "Read and send Gmail" : "Read and change Google Calendar")
-            : "Google login is not configured";
+            : (data.reason === "offline" ? "Internet is off" : "Google login is not configured");
         }
       } catch {
         for (const [box, label] of [[gmailEl, gmailLabel], [calendarEl, calendarLabel]]) {
@@ -2172,11 +2196,48 @@
       refreshToolsToggle();
     }
 
-    restoreDraft().catch(() => {});
+    restoreDraft().then(() => loadHealth()).catch(() => {});
     syncDevice().then(() => {
     loadHistory().catch((err) => add("progress", String(err)));
     loadThreads().catch((err) => add("progress", String(err)));
     }).catch((err) => add("progress", String(err)));
+    const CAREER_OPS_OFFLINE =
+      "Without internet, Career-ops can score a pasted job, summarize the tracker, and draft a cover from pasted text. Checking a job URL and scanning portals need the internet.";
+
+    function paintHealth(data) {
+      const netOn = Boolean(data && data.net);
+      const mongoOn = Boolean(data && data.mongo);
+      const netEl = document.getElementById("flag-net");
+      const mongoEl = document.getElementById("flag-mongo");
+      if (netEl) {
+        netEl.classList.toggle("on", netOn);
+        netEl.classList.toggle("off", !netOn);
+        netEl.title = netOn ? "Internet is available" : "Internet is off";
+      }
+      if (mongoEl) {
+        mongoEl.classList.toggle("on", mongoOn);
+        mongoEl.classList.toggle("off", !mongoOn);
+        mongoEl.title = mongoOn ? "Database is connected" : "Database is offline — saving locally";
+      }
+      for (const row of skillRows) {
+        if (row.id !== "career-ops" || !row.label) continue;
+        row.label.classList.toggle("warn-offline", !netOn);
+        row.label.title = netOn ? (row.label.dataset.baseTitle || "") : CAREER_OPS_OFFLINE;
+      }
+    }
+
+    async function loadHealth() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json().catch(() => ({}));
+        paintHealth(data);
+      } catch {
+        paintHealth({ net: false, mongo: false });
+      }
+    }
+
+    loadHealth().catch(() => {});
+    setInterval(() => { loadHealth().catch(() => {}); }, 15000);
     loadWebStatus().catch(() => {});
     loadGoogleStatus().catch(() => {});
   </script>

@@ -63,6 +63,10 @@ def search_web(
     agent_id: str | None = None,
 ) -> dict[str, Any]:
     run, agent_id = _run_agent(agent_id)
+    import health
+
+    if not health.require_net():
+        return _search_done(run, agent_id, {"ok": False, "error": "offline"}, "")
     q = str(query or "").strip()
     if not q:
         return _search_done(run, agent_id, {"ok": False, "error": "empty_query"}, q)
@@ -72,7 +76,11 @@ def search_web(
         count = 10
     raw = search.webSearch(q, num=count, start=1)
     if not raw.get("ok"):
+        err = str(raw.get("error") or "fail")
+        if err.lower() in {"offline", "timeout", "connectionerror", "connecttimeout"}:
+            health.mark_net_down()
         return _search_done(run, agent_id, {"ok": False, "error": raw.get("error") or "fail"}, q)
+    health.mark_net_ok()
     items = list(raw.get("items") or [])
     chunk, s, e, total = paging.slice_rows(items, start, end)
     return _search_done(
@@ -129,6 +137,10 @@ def _request(
     content_type: str | None = None,
 ) -> dict[str, Any]:
     run, agent_id = _run_agent(agent_id)
+    import health
+
+    if not health.require_net():
+        return _done(method, run, agent_id, {"ok": False, "error": "offline"}, host="")
     session = _session()
     current = url
     status_code = 0
@@ -169,6 +181,9 @@ def _request(
                 host=host,
             )
     except Exception as exc:
+        import health
+
+        health.mark_net_down()
         return _done(
             method,
             run,
@@ -187,6 +202,7 @@ def _request(
         "bot_detected": bot,
         "host": host,
     }
+    health.mark_net_ok()
     return _done(method, run, agent_id, result, host=host, status_code=status_code, bot=bot)
 
 

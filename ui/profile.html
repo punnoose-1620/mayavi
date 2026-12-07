@@ -41,7 +41,24 @@
       gap: 10px;
       margin: 0 0 12px;
     }
-    h1 { margin: 0; font-size: 22px; }
+    h1 { margin: 0; font-size: 22px; flex: 1; }
+    #health-flags {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+    }
+    .health-flag {
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #3a3a3a;
+      color: var(--muted);
+      user-select: none;
+    }
+    .health-flag.on { color: #8fdb9a; border-color: #2f6a3a; }
+    .health-flag.off { color: #e08a8a; border-color: #6a2f2f; }
     .back {
       position: relative;
       display: inline-flex;
@@ -311,6 +328,10 @@
       <span class="tip">Back to Chat</span>
     </a>
     <h1>Profile</h1>
+    <div id="health-flags" aria-label="Service status">
+      <span id="flag-net" class="health-flag" title="Internet">Net</span>
+      <span id="flag-mongo" class="health-flag" title="Database">DB</span>
+    </div>
   </header>
   <p class="intro">This is your professional background. Email is required; the same email on another device loads this profile. Job application writes the resume and cover letter only from what is saved here. Type it in yourself, or attach a resume in the chat with Update profile and save the result.</p>
   <form id="form">
@@ -855,6 +876,29 @@
     }).then((res) => (res ? res.json() : null)).then((data) => {
       if (data && data.profile) fill(data.profile);
     }).catch((err) => { statusEl.textContent = String(err); });
+
+    async function loadHealth() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json().catch(() => ({}));
+        const netOn = Boolean(data.net);
+        const mongoOn = Boolean(data.mongo);
+        const netEl = document.getElementById("flag-net");
+        const mongoEl = document.getElementById("flag-mongo");
+        if (netEl) {
+          netEl.classList.toggle("on", netOn);
+          netEl.classList.toggle("off", !netOn);
+          netEl.title = netOn ? "Internet is available" : "Internet is off";
+        }
+        if (mongoEl) {
+          mongoEl.classList.toggle("on", mongoOn);
+          mongoEl.classList.toggle("off", !mongoOn);
+          mongoEl.title = mongoOn ? "Database is connected" : "Database is offline — saving locally";
+        }
+      } catch (e) {}
+    }
+    loadHealth().catch(() => {});
+    setInterval(() => { loadHealth().catch(() => {}); }, 15000);
   </script>
 </body>
 </html>

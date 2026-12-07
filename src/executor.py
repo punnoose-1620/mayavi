@@ -1195,6 +1195,8 @@ _TOOL_PARAMS = {
     "updateCalendarEvent": {"calendar_id", "event_id", "patch", "scope", "etag"},
     "cancelCalendarEvent": {"calendar_id", "event_id", "scope"},
     "findFreeBusy": {"time_min", "time_max", "attendees"},
+    "list_notebooks": set(),
+    "get_notebook": {"id", "workbook"},
     "read_profile": set(),
     "save_profile": {"profile", "name", "role", "skills", "education", "links", "contact", "summary", "experience", "projects"},
     "check_claims": {"text", "body", "content"},
