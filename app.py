@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -34,6 +35,7 @@ import formatter
 import logger
 import main
 import models
+import persist
 import profile
 import router
 import search
@@ -134,6 +136,16 @@ def rotate_ui_session() -> None:
 
 
 def read_history(device_id: str) -> list[dict[str, Any]]:
+    file_turns = _read_jsonl_history(device_id)
+    if persist.ready():
+        persist.import_turns(device_id, file_turns)
+        cloud = persist.read_turns(device_id)
+        if cloud is not None:
+            return [_with_stored_documents(turn, device_id) for turn in cloud]
+    return [_with_stored_documents(turn, device_id) for turn in file_turns]
+
+
+def _read_jsonl_history(device_id: str) -> list[dict[str, Any]]:
     folder = device_dir(device_id)
     if folder is None:
         return []
@@ -152,6 +164,57 @@ def read_history(device_id: str) -> list[dict[str, Any]]:
         if isinstance(blob, dict):
             turns.append(blob)
     return turns
+
+
+def _is_pdf_doc(doc: dict[str, Any]) -> bool:
+    kind = str(doc.get("kind") or "").strip().lstrip(".").lower()
+    name = str(doc.get("name") or "").strip().lower()
+    return kind == "pdf" or name.endswith(".pdf")
+
+
+def _with_stored_documents(turn: dict[str, Any], device_id: str) -> dict[str, Any]:
+    blob = dict(turn)
+    rid = str(blob.get("run_id") or blob.get("id") or "").strip()
+    stored = persist.list_documents(rid, device_id) if persist.ready() else []
+    existing = [item for item in (blob.get("documents") or []) if isinstance(item, dict)]
+    if stored:
+        rest = [item for item in existing if not _is_pdf_doc(item)]
+        blob["documents"] = rest + stored
+    return blob
+
+
+def _store_turn_pdfs(device_id: str, run_id: str, documents: list[Any]) -> list[dict[str, Any]]:
+    rows = [item for item in documents if isinstance(item, dict)]
+    if not persist.ready() or not run_id:
+        return rows
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if not _is_pdf_doc(item):
+            out.append(item)
+            continue
+        target = resolve_download(str(item.get("dir") or ""), name, device_id=device_id)
+        if target is None:
+            out.append(item)
+            continue
+        try:
+            payload = target.read_bytes()
+        except OSError:
+            out.append(item)
+            continue
+        if persist.save_document(
+            device_id=device_id,
+            reference_id=run_id,
+            name=name,
+            kind="pdf",
+            payload=payload,
+        ):
+            out.append({"name": name, "kind": "pdf", "referenceId": run_id})
+        else:
+            out.append(item)
+    return out
 
 
 def decorate_turn(turn: dict[str, Any], device_id: str | None = None) -> dict[str, Any]:
@@ -300,7 +363,7 @@ def _chat_records(
 ) -> tuple[list[dict[str, Any]], bool]:
     rows: list[dict[str, Any]] = []
     truncated = False
-    for turn in read_history(device_id):
+    for turn in _read_jsonl_history(device_id):
         when = _parse_log_time(turn.get("time") or turn.get("started"))
         if when is not None and (when < start or when > end):
             continue
@@ -417,6 +480,7 @@ def append_turn(turn: dict[str, Any], device_id: str) -> None:
     path = folder / "session.jsonl"
     row = dict(turn)
     row.setdefault("device", device_id)
+    persist.write_turn(device_id, row)
     with _SESSION_LOCK:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -809,6 +873,13 @@ class Handler(BaseHTTPRequestHandler):
                     "active": read_active(device),
                 },
             )
+            return
+        if path == "/active":
+            found = self._resolve_tenant(qs)
+            if found is None:
+                self._send_json(400, {"ok": False, "error": "missing_device"})
+                return
+            self._send_json(200, {"ok": True, "device": found.id, "active": read_active(found.id)})
             return
         if path == "/keep":
             self._send_keep()
@@ -1322,8 +1393,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse("done", {"ok": False})
                 return
             finished = datetime.now(timezone.utc)
+            run_id = str(result.get("run_id") or "").strip() or ("run_" + secrets.token_hex(8))
+            documents = _store_turn_pdfs(device_id, run_id, list(result.get("documents") or []))
             turn = {
-                "id": result.get("run_id"),
+                "id": run_id,
                 "time": finished.isoformat(),
                 "started": started.isoformat(),
                 "elapsed_s": max(0, int((finished - started).total_seconds())),
@@ -1333,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
                 "thread_id": result.get("thread_id"),
                 "summary_url": result.get("summary_url"),
                 "level": result.get("level"),
-                "run_id": result.get("run_id"),
+                "run_id": run_id,
                 "stakes": result.get("stakes"),
                 "shape": result.get("shape"),
                 "coding": result.get("coding"),
@@ -1342,7 +1415,7 @@ class Handler(BaseHTTPRequestHandler):
                 "gmail": result.get("gmail"),
                 "calendar": result.get("calendar"),
                 "pdfs": list(result.get("pdfs") or []),
-                "documents": list(result.get("documents") or []),
+                "documents": documents,
                 "profile_update": result.get("profile_update"),
                 "profile_record": result.get("profile_record"),
                 "notices": list(result.get("notices") or []),
@@ -1566,7 +1639,11 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self._send_json(400, {"ok": False, "error": "bad_profile"})
             return
-        saved = career.save_resume(device, data, merge=bool((body or {}).get("merge")))
+        try:
+            saved = career.save_resume(device, data, merge=bool((body or {}).get("merge")))
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc) or "bad_profile"})
+            return
         self._send_json(200, {"ok": True, "profile": saved})
 
     def _send_download(self) -> None:
@@ -1574,6 +1651,25 @@ class Handler(BaseHTTPRequestHandler):
         found = self._resolve_tenant(qs)
         if found is None:
             self._send_json(400, {"ok": False, "error": "missing_device"})
+            return
+        ref = unquote(str((qs.get("ref") or [""])[0])).strip()
+        name = unquote(str((qs.get("file") or [""])[0])).strip()
+        if ref:
+            stored = persist.get_document(found.id, ref, name)
+            if stored is None:
+                self._send_json(404, {"ok": False, "error": "not_found"})
+                return
+            payload = stored["pdf"]
+            download = str((qs.get("download") or [""])[0]).strip() in {"1", "true", "yes"}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            disposition = "attachment" if download else "inline"
+            safe_name = stored["name"].replace('"', "")
+            self.send_header("Content-Disposition", f'{disposition}; filename="{safe_name}"')
+            self.end_headers()
+            self.wfile.write(payload)
             return
         target = resolve_download((qs.get("dir") or [""])[0], (qs.get("file") or [""])[0], device_id=found.id)
         if target is None:
@@ -1807,6 +1903,13 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
     global NO_MODEL
     NO_MODEL = no_model
     rotate_ui_session()
+    mongo = persist.connect()
+    if mongo.get("ok"):
+        print("mongo: on", flush=True)
+        career.bind_cloud(save=persist.save_profile, read=persist.read_profile)
+        logger.add_listener(persist.write_audit)
+    else:
+        print(f"mongo: off ({mongo.get('error')})", flush=True)
     try:
         import memory
 

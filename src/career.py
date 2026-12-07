@@ -23,6 +23,15 @@ _MAX_FILE_BYTES = 20 * 1024 * 1024
 _TEXT_CAP = 80_000
 _UPLOADS: dict[str, dict[str, str]] = {}
 _UPLOAD_LOCK = threading.Lock()
+_save_cloud = None
+_read_cloud = None
+
+
+def bind_cloud(*, save=None, read=None) -> None:
+    """Host Mongo hooks. None restores the profile.json path."""
+    global _save_cloud, _read_cloud
+    _save_cloud = save
+    _read_cloud = read
 
 
 def resume_root(device_id: str) -> Path:
@@ -38,25 +47,48 @@ def resume_path(device_id: str) -> Path:
 
 
 def read_resume(device_id: str) -> dict:
+    if _read_cloud is not None:
+        try:
+            row = _read_cloud(device_id)
+        except Exception:
+            row = None
+        if isinstance(row, dict):
+            return profiledoc.normalize_profile(row)
     return profiledoc.load_profile(resume_path(device_id))
 
 
 def profile_is_empty(device_id: str) -> bool:
-    return profiledoc.profile_is_empty(read_resume(device_id))
+    row = read_resume(device_id)
+    if profiledoc.profile_is_empty(row):
+        return True
+    return not profiledoc.email_ok(row["contact"]["email"])
 
 
 def profile_text(device_id: str) -> str:
+    rendered = profiledoc.render_profile(read_resume(device_id)).strip()
+    if rendered:
+        return rendered[:24_000]
     return profiledoc.job_profile_text(resume_root(device_id))
 
 
 def save_resume(device_id: str, data: dict, *, merge: bool = False) -> dict:
-    path = resume_path(device_id)
     incoming = profiledoc.normalize_profile(data if isinstance(data, dict) else None)
     if merge:
-        current = profiledoc.load_profile(path)
-        merged, _conflicts = profiledoc.merge_profile(current, incoming)
-        profiledoc.save_profile(path, merged)
-        return merged
+        current = read_resume(device_id)
+        incoming, _conflicts = profiledoc.merge_profile(current, incoming)
+    if not profiledoc.email_ok(incoming["contact"]["email"]):
+        raise ValueError("bad_email")
+    incoming["contact"]["email"] = profiledoc.normalize_email(incoming["contact"]["email"])
+    if _save_cloud is not None:
+        try:
+            saved = _save_cloud(device_id, incoming)
+        except ValueError:
+            raise
+        except Exception:
+            saved = None
+        if isinstance(saved, dict):
+            return profiledoc.normalize_profile(saved)
+    path = resume_path(device_id)
     profiledoc.save_profile(path, incoming)
     return profiledoc.load_profile(path)
 

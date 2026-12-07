@@ -42,6 +42,8 @@ def _save(run: Any, agent_name: str, kw: dict[str, Any]) -> dict[str, Any]:
     blob = kw.get("profile") if isinstance(kw.get("profile"), dict) else kw
     try:
         saved = career.save_resume(did, blob, merge=True)
+    except ValueError as exc:
+        return _tool("save_profile", run, agent_name, {"ok": False, "error": str(exc) or "bad_email"})
     except Exception as exc:
         return _tool("save_profile", run, agent_name, {"ok": False, "error": type(exc).__name__})
     return _tool(

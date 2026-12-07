@@ -10,6 +10,7 @@ import doccompat as usbchat
 import static_prompts
 
 _WORD = re.compile(r"[^a-z0-9]+")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
 def profile_json_path(root: Path) -> Path:
@@ -51,6 +52,14 @@ def _text(value) -> str:
     if isinstance(value, (dict, list)):
         return ""
     return str(value or "").strip()
+
+
+def normalize_email(value) -> str:
+    return _text(value).casefold()
+
+
+def email_ok(value) -> bool:
+    return bool(EMAIL_RE.fullmatch(_text(value)))
 
 
 def _skill_key(text: str) -> str:

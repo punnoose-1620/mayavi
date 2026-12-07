@@ -63,6 +63,8 @@ GENERATE_MAX_TOKENS = 512
 N_GPU_LAYERS = (os.environ.get("N_GPU_LAYERS") or "auto").strip()
 DEBUG_TOKEN = (os.environ.get("MAYAVI_DEBUG_TOKEN") or "").strip()
 COMPLETIONS_TOKEN = (os.environ.get("MAYAVI_COMPLETIONS_TOKEN") or "").strip()
+MONGO_URI = (os.environ.get("MAYAVI_MONGO_URI") or "").strip()
+MONGO_DB = (os.environ.get("MAYAVI_MONGO_DB") or "").strip() or "mayavi"
 
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
@@ -103,6 +105,8 @@ def refresh_paths() -> None:
         (REPO_ROOT / ".env").resolve(),
         (_SRC_DIR / "file_tools.py").resolve(),
         (_SRC_DIR / "logger.py").resolve(),
+        (_SRC_DIR / "database.py").resolve(),
+        (_SRC_DIR / "persist.py").resolve(),
         (_SRC_DIR / "prompts").resolve(),
     ]
     if MODELS_DIR is not None:

@@ -6,6 +6,22 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.14] - 2026-12-07
+
+Patent–product relevance skill (`src/skills/patent_relevance.py`), registered in `skills.registry.load()`. UI checkbox via `GET /skills`; CLI via `python main.py --skill patent_relevance`. Paste one JSON object with patent metadata, claim features, and candidate products (`product_name` / `company` / `url`). The local GGUF returns JSON only: per-product `score`, label (`strong` / `plausible` / `weak` / `unrelated`), matched features, and a short rationale. Scoring is skeptical (feature overlap over brand fame; same-field cousins stay weak, not unrelated). No sibling checkout or extra env var is required.
+
+## [1.3.13] - 2026-11-30
+
+When `MAYAVI_MONGO_URI` is set, the host stores professional profiles, chat turns, job PDFs, and audit events in Atlas. `GET /history` loads that device's turns with `getEntryByFilter` (no PDF bytes). Job Download buttons come back from `referenceId`; `/download?ref=` fetches bytes on click. Profile email is required (same regex on the profile page, red Email row when missing). `watchActive` polls `GET /active` (local) instead of Atlas. Empty URI keeps the current files. Chroma, coding `/keep` outputs, notebooks, and skill files stay on disk. Agents never import `database.py` / `persist.py`.
+
+## [1.3.12] - 2026-11-30
+
+Host-only `src/database.py` for Atlas: collections `audit`, `logs`, `documents`, `profiles`. `loadConnectionParamsFromEnv` reads `MAYAVI_MONGO_URI` / `MAYAVI_MONGO_DB`. `connectToDb` pings and does not log the URI. CRUD is `getEntryById`, `getEntryRange` (on `time`), `createEntry` (honors `_id` so a PDF can use the turn/`run_id`), `updateEntry` (`$set` by `_id`), `getByKey` / `updateByKey` (equality filters, like SQL WHERE, including an AND dict of fields). Not wired to chat, local audit files, or the profile board yet. Agents cannot import it.
+
+## [1.3.11] - 2026-11-30
+
+Chat and profile stay one HTML file each. A compact layout turns on below 640px wide, or on a short landscape phone (height ≤ 500px and width ≤ 960px). Phone chat pins the composer at the bottom, tucks Coding/Web/notebook/file controls behind **Options**, uses 44px tap targets and 16px fields so iOS does not zoom, sizes the column to `visualViewport` so the keyboard does not cover Send, and hides folder picks when the browser has no directory picker. Enter still sends on desktop; on compact it inserts a newline. Profile fold rows and Save stick to the same compact rules.
+
 ## [1.3.10] - 2026-11-29
 
 `POST /v1/chat/completions` is on the LAN. Auth is `MAYAVI_COMPLETIONS_TOKEN` (`Authorization: Bearer` or body `token`). Unset token returns 503; a bad token returns 401. Peer IP and User-Agent are appended to `runtime/state/completions.jsonl` (the secret is never logged). The door picks the largest GGUF that fits free RAM, uses its own busy lock, and does not share `_BUSY` with the HTML chat. `/turns` and `/agent-turns` return 409 `busy` when no GGUF passes the RAM gate.
