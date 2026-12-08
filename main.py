@@ -12,6 +12,7 @@ _SRC = Path(__file__).resolve().parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+import blackboard
 import executor
 import models
 import router
@@ -81,6 +82,24 @@ def main(argv: list[str] | None = None) -> int:
     if skill_id and args.code:
         print("Use a skill or --code, not both.", file=sys.stderr, flush=True)
         return 2
+    if blackboard.wants_rename(prompt):
+        if not args.json:
+            print("working (rename notebook)…", flush=True)
+        try:
+            result = blackboard.rename_notebook_turn(
+                prompt,
+                lambda text: print(text, file=sys.stderr, flush=True),
+                no_model=args.no_model,
+                thread_id=args.thread,
+            )
+        except Exception as exc:
+            print(_failure_text(exc), file=sys.stderr, flush=True)
+            return 1
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            _print_run(prompt, result)
+        return 0 if result.get("ok") else 1
     if skill_id:
         skill = skills.get(skill_id)
         if skill is None:
@@ -199,6 +218,7 @@ NOTICE_TEXT = {
     "ocr_failed": "The receipt photo could not be read.",
     "unsupported_image": "That photo type could not be decoded on the server.",
     "expense_totals": "The printed line items do not add up to the total, so nothing was saved.",
+    "rename_no_notebook": "Select a notebook, then include /rename-notebook.",
 }
 
 GENERATE_TEXT = {

@@ -26,6 +26,11 @@ FACTORY_ONLY_KINDS = {"rules", "memory"}
 CARD_DIGEST = 800
 _AGENT_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 _AGENT_THREAD = re.compile(r"^agent_[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
+_RENAME = re.compile(r"[/\\]rename-notebook\b", re.I)
+_TITLE_INSTRUCTION = re.compile(
+    r"^(?:please\s+)?(?:make|rename|change|set|use|call|focus|reflect|name|title)\b",
+    re.I,
+)
 
 
 def create_board(run_id: str) -> dict[str, Any]:
@@ -162,6 +167,8 @@ def distill(run: Run, answer: str | None) -> None:
     )
     thread["goal"] = (run.intent or thread.get("goal") or "")[:200]
     thread["title"] = thread.get("title") or _title(run.intent or run.user_prompt)
+    if not thread.get("initial_prompt"):
+        thread["initial_prompt"] = (run.user_prompt or "")[:800]
     thread["last_prompt"] = (run.user_prompt or "")[:300]
     thread["last_answer"] = (answer or "")[:CARD_DIGEST]
     thread["last_run_id"] = run.run_id
@@ -255,6 +262,7 @@ def create_thread(
         "id": tid,
         "title": _title(title),
         "goal": (goal or "")[:200],
+        "initial_prompt": (prompt or "")[:800],
         "last_prompt": (prompt or "")[:300],
         "last_answer": "",
         "last_run_id": None,
@@ -530,6 +538,197 @@ def _thread_path(thread_id: str, device_id: str | None = None) -> Path | None:
 def _title(text: str) -> str:
     clean = " ".join(str(text or "").split())
     return (clean or "untitled")[:80]
+
+
+def wants_rename(prompt: str) -> bool:
+    return bool(_RENAME.search(prompt or ""))
+
+
+def strip_rename(prompt: str) -> str:
+    return _RENAME.sub(" ", prompt or "").strip()
+
+
+def clean_title(raw: str) -> str:
+    """One-line notebook name. Empty when the model dumped JSON or a slash tag."""
+    text = str(raw or "").strip().strip("\"'`")
+    if not text:
+        return ""
+    text = text.splitlines()[0].strip().strip("\"'`")
+    text = _RENAME.sub(" ", text)
+    text = re.sub(r"^title:\s*", "", text, flags=re.I).strip()
+    text = re.sub(r"\s+", " ", text).strip(" .-")
+    if not text or text[:1] == "{":
+        return ""
+    cleaned = _title(text)
+    if cleaned.casefold() in {"untitled", "notebook", "plan"}:
+        return ""
+    return cleaned
+
+
+def fallback_title(hint: str, content: str, initial: str, current: str) -> str:
+    heading = _first_heading(content)
+    cleaned_hint = clean_title(hint)
+    if cleaned_hint and not _TITLE_INSTRUCTION.search(cleaned_hint):
+        return cleaned_hint
+    for source in (heading, initial, current):
+        cleaned = clean_title(source)
+        if cleaned:
+            return cleaned
+    return _title(current or heading or initial or "Notebook")
+
+
+def rename_notebook_turn(
+    prompt: str,
+    status,
+    *,
+    device_id: str = "",
+    thread_id: str | None = None,
+    no_model: bool = False,
+    complete=None,
+) -> dict[str, Any]:
+    """Host-only rename. The tag is the gate; workers never get a rename tool."""
+    hint = strip_rename(prompt or "")
+    try:
+        import planner as planner_mod
+
+        hint = planner_mod.strip_finalize(hint)
+    except Exception:
+        pass
+    wanted = str(thread_id or "").strip() or None
+    thread = load_thread(wanted, device_id=device_id) if wanted else None
+    if thread is None:
+        return {
+            "ok": True,
+            "answer": "Select a notebook, then include /rename-notebook. You can say what the name should reflect.",
+            "level": "rename",
+            "shape": "rename",
+            "documents": [],
+            "notices": ["rename_no_notebook"],
+            "thread_id": wanted,
+            "stopped": False,
+        }
+    if status:
+        status("Renaming notebook")
+    body = _notebook_body(thread)
+    initial = str(thread.get("initial_prompt") or thread.get("goal") or thread.get("last_prompt") or "")
+    current = str(thread.get("title") or "")
+    raw = ""
+    if complete is not None:
+        raw = str(complete(_rename_messages(current, initial, hint, body)) or "")
+    elif no_model:
+        raw = fallback_title(hint, body, initial, current)
+    else:
+        raw = _model_title(current, initial, hint, body)
+    title = clean_title(raw) or fallback_title(hint, body, initial, current)
+    thread["title"] = title
+    thread["updated"] = _now()
+    save_thread(thread)
+    pack_info = None
+    plannerish = str(thread.get("kind") or "") == "planner" or bool(thread.get("planner_pack"))
+    try:
+        import planner as planner_mod
+
+        pack = planner_mod.resolve_pack(thread)
+        if pack is not None:
+            planner_mod.set_pack_title(pack, title)
+            pack_info = planner_mod.pack_folder(pack)
+            plannerish = True
+    except Exception:
+        pass
+    out: dict[str, Any] = {
+        "ok": True,
+        "answer": f"Notebook renamed to {title}.",
+        "level": "planner" if plannerish else "rename",
+        "shape": "planner" if plannerish else "rename",
+        "documents": [],
+        "notices": [],
+        "thread_id": thread["id"],
+        "stopped": False,
+    }
+    if pack_info:
+        out["pack"] = pack_info
+    return out
+
+
+def _first_heading(content: str) -> str:
+    for line in str(content or "").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("#"):
+            return text.lstrip("#").strip()
+        return text[:80]
+    return ""
+
+
+def _notebook_body(thread: dict[str, Any]) -> str:
+    parts: list[str] = []
+    try:
+        import planner as planner_mod
+
+        pack = planner_mod.resolve_pack(thread)
+        if pack is not None:
+            plan = pack / planner_mod.PLAN_MD
+            if plan.is_file():
+                parts.append(plan.read_text(encoding="utf-8", errors="replace")[:6000])
+            listing = planner_mod.file_listing(pack)
+            if listing:
+                parts.append(listing)
+    except Exception:
+        pass
+    digest = str(thread.get("last_answer") or "").strip()
+    if digest:
+        parts.append(digest[:3000])
+    card = context_card(thread)
+    if card:
+        parts.append(card)
+    return "\n\n".join(parts).strip()[:8000]
+
+
+def _rename_messages(current: str, initial: str, hint: str, body: str) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You name a notebook. Reply with the title only. "
+                "One line, 3 to 10 words. No quotes, no slash tags, no explanation. "
+                "Use the notebook content and the original user prompt. "
+                "Honor the user's rename hint when they say what the name should reflect."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Current title: {current or '(none)'}\n"
+                f"Original prompt: {initial or '(none)'}\n"
+                f"User hint: {hint or '(none — pick a specific title from the content)'}\n\n"
+                f"Notebook:\n{(body or '')[:6000]}"
+            ),
+        },
+    ]
+
+
+def _model_title(current: str, initial: str, hint: str, body: str) -> str:
+    import models
+
+    role = models.pick_largest_role() or models.pick_plan_role()
+    loaded = models.loadModel(role)
+    if not loaded.get("ok"):
+        return ""
+    try:
+        result = models.generate(
+            role,
+            messages=_rename_messages(current, initial, hint, body),
+            max_tokens=48,
+            temperature=0.2,
+        )
+        if not result.get("ok"):
+            return ""
+        return str(result.get("text") or "")
+    except Exception:
+        return ""
+    finally:
+        models.unloadModel()
 
 
 def _uniq(items: list[str]) -> list[str]:

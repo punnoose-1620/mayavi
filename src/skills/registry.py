@@ -8,6 +8,7 @@ from typing import Any, Callable
 _SKILLS: dict[str, "Skill"] = {}
 _LOADED = False
 _PATENT_MARK = re.compile(r"[/\\]patent-relevance", re.I)
+_RENAME_MARK = re.compile(r"[/\\]rename-notebook\b", re.I)
 
 
 class Skill:
@@ -57,7 +58,8 @@ def prompt_selects(prompt: str) -> str:
 
 def strip_marks(prompt: str) -> str:
     """Drop slash skill tokens so the rest of the prompt (JSON, notes) can parse."""
-    return _PATENT_MARK.sub(" ", prompt or "").strip()
+    text = _PATENT_MARK.sub(" ", prompt or "")
+    return _RENAME_MARK.sub(" ", text).strip()
 
 
 def selected(body: dict | None) -> tuple[str, str | None]:

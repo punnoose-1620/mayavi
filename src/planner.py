@@ -73,7 +73,7 @@ _MONTH_ABBR = {
 
 MENU = """Planner is on. Describe the plan (dates, constraints, people). A research folder is optional.
 
-The local model reads files in this notebook's pack by filename, rewrites plan.md each turn, and the host turns that Markdown into plan.pdf when the prompt includes /finalize (or \\finalize). Check Web to search or open URLs from the pack or brief."""
+The local model reads files in this notebook's pack by filename, rewrites plan.md each turn, and the host turns that Markdown into plan.pdf when the prompt includes /finalize (or \\finalize). Include /rename-notebook (or \\rename-notebook) to have the larger model rename this notebook from the plan and the original brief. Check Web to search or open URLs from the pack or brief."""
 
 
 def wants_finalize(prompt: str) -> bool:
@@ -87,7 +87,7 @@ def strip_finalize(prompt: str) -> str:
 def notebook_title(prompt: str, when: datetime | None = None) -> str:
     """Topic plus month-year. Missing date uses the current month."""
     now = when or datetime.now()
-    text = strip_finalize(prompt or "")
+    text = blackboard.strip_rename(strip_finalize(prompt or ""))
     match = _MONTH_YEAR.search(text)
     if match:
         month = _MONTH_ABBR[match.group(1).casefold()]
@@ -384,6 +384,15 @@ def write_plan_pdf(pack: Path) -> dict[str, Any]:
     return {"ok": True, "name": PLAN_PDF, "dir": pack_rel(pack), "bytes": size}
 
 
+def set_pack_title(pack: Path, title: str) -> None:
+    """Display title on task.json. Does not move the pack folder."""
+    if not _inside(pack):
+        return
+    task = load_task(pack)
+    task["title"] = str(title or "").strip()[:80]
+    _save_task(pack, task)
+
+
 def load_task(pack: Path) -> dict[str, Any]:
     path = pack / TASK_JSON
     if not path.is_file():
@@ -416,7 +425,7 @@ def run_planner_session(
     """Create or continue a planner notebook, then run the factory tool loop."""
     from skills import host
 
-    text = strip_finalize(prompt or "")
+    text = blackboard.strip_rename(strip_finalize(prompt or ""))
     finalize = wants_finalize(prompt or "")
     wanted = str(thread_id or "").strip() or None
     thread = blackboard.load_thread(wanted, device_id=device_id) if wanted else None

@@ -1514,7 +1514,15 @@ class Handler(BaseHTTPRequestHandler):
         logger.add_listener(on_log)
         try:
             try:
-                if skill_id == "planner":
+                if blackboard.wants_rename(prompt):
+                    result = blackboard.rename_notebook_turn(
+                        prompt,
+                        status,
+                        device_id=device_id,
+                        thread_id=thread_id,
+                        no_model=NO_MODEL,
+                    )
+                elif skill_id == "planner":
                     result = planner.run_planner_session(
                         skills.strip_marks(prompt),
                         status,
