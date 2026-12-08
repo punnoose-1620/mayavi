@@ -30,6 +30,8 @@ import file_tools
 
 BUILDER_ROLES = ("builder_llama", "builder_qwen", "builder_mistral", "builder_gemma")
 BACKUP_BUILDERS = ("builder_llama", "builder_qwen")
+PLANNER_MAX_TOKENS = 2048
+PLANNER_TEMPERATURE = 0.45
 WRITE_TOOL_NAMES = {"write_doc", "write_file", "write_pdf", "write_json", "append_file", "mkdir"}
 _LANGUAGE_MARKS = (
     "translate",
@@ -472,6 +474,8 @@ def _work_kind(run: Run) -> str:
 
 
 def _committee_roles(run: Run) -> tuple[str, list[str]]:
+    if run.planner_pack:
+        return models.pick_plan_role(), []
     kind = _work_kind(run)
     extra = 0
     if run.level == "medium":
@@ -768,6 +772,16 @@ def _tool_error_text(err: str) -> str:
         return "That name matched more than one pack file. Copy one exact name from the files list."
     if err == "filename_only":
         return "read_file needs the pack filename only (the name field from search_dir hits)."
+    if err == "rephrase_goal":
+        return (
+            "Open with your own restatement of the job, not a paste of the user message. "
+            "Then write the rest of the plan (findings, actions, and unknowns)."
+        )
+    if err == "thin_plan":
+        return (
+            "That draft was too short. Write a full plan: what you understand, what you found, "
+            "what to do, and what is still unknown. Match the shape to this job; it is not always a trip."
+        )
     return f"The last tool failed ({err})."
 
 
@@ -781,7 +795,10 @@ def _generate(run: Run, agent: Agent, history: list[dict[str, str]]) -> str:
         return json.dumps({"final": _model_unavailable_text(err)})
     try:
         messages = _prepare_messages(history)
-        out = models.generate(agent.model_role, messages=messages, agent_name=agent.agent_name)
+        extra = {}
+        if run.planner_pack:
+            extra = {"max_tokens": PLANNER_MAX_TOKENS, "temperature": PLANNER_TEMPERATURE}
+        out = models.generate(agent.model_role, messages=messages, agent_name=agent.agent_name, **extra)
         return out.get("text") or json.dumps({"final": "empty model output"})
     finally:
         models.unloadModel()

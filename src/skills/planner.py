@@ -37,7 +37,7 @@ register(
     Skill(
         id=_SKILL_ID,
         label="Planner",
-        title="Plan from a brief and an optional research folder. Check Web to search or open document URLs. Follow-up uses the same notebook.",
+        title="Plan a trip, event, project, or decision from a brief and an optional research folder. Check Web to search or open document URLs. Follow-up uses the same notebook.",
         run=run_turn,
         flag="planner",
         ui=True,

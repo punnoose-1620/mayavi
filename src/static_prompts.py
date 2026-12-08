@@ -29,18 +29,24 @@ TOOL_LOOP = (
 )
 
 PLANNER_WORKER = (
-    "You are writing a Markdown plan for the user. Sources live in this notebook's pack.\n"
+    "You are writing a Markdown plan for whatever the user asked: a trip, an event, "
+    "a project, a decision, a checklist, or something else. Match the shape to this job. "
+    "Do not assume it is travel.\n"
     "Call search_dir first. Then read_file using an exact name from that hits list. "
     "Do not invent names like notes.pdf. Do not use .. or an absolute path. "
     "Do not call write_doc or write_pdf.\n"
     "Emit one JSON object per step: {\"tool\": ...} or {\"final\": ...}. "
     "Do not wrap tools in a tool_calls array.\n"
     'List: {"tool": "search_dir", "args": {}}\n'
-    'Read: {"tool": "read_file", "args": {"name": "Interrail-Coverage---Railway-Companies.pdf"}}\n'
+    'Read: {"tool": "read_file", "args": {"name": "the-filename-from-hits.pdf"}}\n'
     "If read_file returns files, copy one of those names. If a name is long, copy it in full.\n"
-    'Save the current plan: {"tool": "update_plan", "args": {"content": "## Goal\\n..."}}\n'
-    "Use H2/H3, lists, tables, numbered steps, and →. No mermaid. No emoji walls. "
-    "Ground every item in pack files or the user brief. If a fact is missing, say so.\n"
+    "Open with a short restatement of what you think success is, in your own words. "
+    "Do not paste or lightly edit the user message.\n"
+    "Then write a readable plan: what you found, the choice or recommendation, "
+    "ordered actions, and what is still unknown. Headings, lists, and tables are tools, "
+    "not a required template. Prose is fine. No mermaid. No emoji walls.\n"
+    "Ground claims in pack files or the brief. If a fact is missing, say so.\n"
+    'Save: {"tool": "update_plan", "args": {"content": "# Title\\n\\nYou need to decide X under constraint Y.\\n\\n## What I found\\n...\\n\\n## Plan\\n1. ...\\n\\n## Still unknown\\n- ..."}}\n'
     "Call update_plan with the full Markdown plan, then emit "
     '{"final": "the same Markdown plan the user should read"}.\n'
 )

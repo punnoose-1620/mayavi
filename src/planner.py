@@ -9,6 +9,7 @@ import html
 import json
 import re
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -292,12 +293,70 @@ def read_named(
     return payload
 
 
+def _norm_plan_text(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").casefold()).strip()
+
+
+def _h2_blocks(content: str) -> list[tuple[str, str]]:
+    blocks: list[tuple[str, str]] = []
+    heading = ""
+    buf: list[str] = []
+    for line in (content or "").replace("\r\n", "\n").split("\n"):
+        if line.startswith("## "):
+            if heading or any(part.strip() for part in buf):
+                blocks.append((heading, "\n".join(buf).strip()))
+            heading = line[3:].strip()
+            buf = []
+            continue
+        buf.append(line)
+    if heading or any(part.strip() for part in buf):
+        blocks.append((heading, "\n".join(buf).strip()))
+    return blocks
+
+
+def _goal_body(content: str) -> str:
+    for heading, body in _h2_blocks(content):
+        if heading.casefold() == "goal":
+            return body
+    return ""
+
+
+def _echoes_brief(text: str, brief: str) -> bool:
+    left = _norm_plan_text(text)
+    right = _norm_plan_text(brief)
+    if len(left) < 40 or len(right) < 40:
+        return False
+    if left in right or right in left:
+        return True
+    window = right[: max(len(left), 80)]
+    return SequenceMatcher(None, left, window).ratio() >= 0.86
+
+
+def plan_issues(content: str, brief: str = "") -> str | None:
+    """Host gates for a pasted brief or a Goal-only draft."""
+    body = str(content or "").strip()
+    if not body:
+        return "empty_content"
+    headings = [heading for heading, _chunk in _h2_blocks(body) if heading]
+    goal = _goal_body(body)
+    if _echoes_brief(goal, brief) or _echoes_brief(re.sub(r"^#+\s+.*$", " ", body, flags=re.M), brief):
+        return "rephrase_goal"
+    others = [heading for heading in headings if heading.casefold() != "goal"]
+    words = re.findall(r"[A-Za-z0-9]+", goal or body)
+    if headings and not others and len(words) < 120:
+        return "thin_plan"
+    return None
+
+
 def update_plan(pack: Path, content: str) -> dict[str, Any]:
     if not _inside(pack):
         return {"ok": False, "error": "path_denied"}
     body = str(content or "").strip()
     if not body:
         return {"ok": False, "error": "empty_content"}
+    err = plan_issues(body, str(load_task(pack).get("brief") or ""))
+    if err:
+        return {"ok": False, "error": err}
     dest = pack / PLAN_MD
     dest.write_text(body + ("" if body.endswith("\n") else "\n"), encoding="utf-8")
     return {"ok": True, "name": PLAN_MD}
@@ -406,6 +465,9 @@ def run_planner_session(
         extra += "\n" + planner_web.visit_listing(pack)
     extra += (
         "\nRewrite plan.md with update_plan before the user-facing final. "
+        "Open with your understanding of the job (not a paste of the user message). "
+        "Write a complete plan for this kind of task — not a trip template. "
+        "Include what you found, what you recommend, and what is still unknown. "
         "Ground the plan in pack files"
         + (" and pages you actually opened" if web else "")
         + ". Do not invent sources."
@@ -431,7 +493,9 @@ def run_planner_session(
             if answer:
                 update_plan(pack, answer)
     elif answer and not is_tool_stub(answer):
-        update_plan(pack, answer)
+        written = update_plan(pack, answer)
+        if not written.get("ok") and existing.strip() and not is_tool_stub(existing):
+            answer = existing.strip()
     pdfs: list[dict[str, str]] = [
         row
         for row in (result.get("pdfs") or [])

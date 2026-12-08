@@ -187,6 +187,30 @@ def loadable_models() -> list[dict[str, Any]]:
     return sorted(found.values(), key=lambda row: int(row.get("bytes") or 0), reverse=True)
 
 
+def pick_plan_role() -> str:
+    """Heaviest RAM-ok GGUF among roles tagged plan (Gemma 9B before a 3B backup)."""
+    best_name = "builder_qwen"
+    best_size = -1
+    for name, spec in (load_manifest().get("roles") or {}).items():
+        if "plan" not in (spec.get("use") or []):
+            continue
+        for item in _candidates(name, spec):
+            path = item.get("path")
+            if not path:
+                continue
+            path = Path(path)
+            try:
+                if not path.is_file() or not _ram_ok(path):
+                    continue
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > best_size:
+                best_size = size
+                best_name = name
+    return best_name
+
+
 def pick_largest_role() -> str | None:
     """Role whose on-disk GGUF is the largest that still fits free RAM."""
     ready = loadable_models()
@@ -254,6 +278,7 @@ def resolveModel(role: str) -> dict[str, Any]:
     candidates = _candidates(role, spec)
     chosen = None
     last_error = "not_found"
+    viable: list[tuple[int, dict[str, Any], str, Path]] = []
     for item in candidates:
         path = item["path"]
         if not path.is_file():
@@ -264,7 +289,11 @@ def resolveModel(role: str) -> dict[str, Any]:
             continue
         expected = item.get("sha256") or ""
         size = item.get("bytes") or 0
-        if size and path.stat().st_size != size:
+        try:
+            actual = path.stat().st_size
+        except OSError:
+            continue
+        if size and actual != size:
             last_error = "size_mismatch"
             continue
         digest = ""
@@ -273,11 +302,16 @@ def resolveModel(role: str) -> dict[str, Any]:
             if expected and digest != expected:
                 last_error = "hash_mismatch"
                 continue
+        viable.append((actual, item, digest or expected, path))
+    if viable:
+        viable.sort(key=lambda row: row[0], reverse=True)
+        _actual, item, digest, path = viable[0]
+        pin_size = item.get("bytes") or 0
+        if config.VERIFY_MODEL_HASH:
             _pin_file(role, item["filename"], digest, path.stat().st_size)
-        elif not size:
-            _pin_file(role, item["filename"], expected, path.stat().st_size)
-        chosen = {**item, "path": str(path), "sha256": digest or expected, "ok": True}
-        break
+        elif not pin_size:
+            _pin_file(role, item["filename"], digest, path.stat().st_size)
+        chosen = {**item, "path": str(path), "sha256": digest, "ok": True}
     if chosen is None and config.ALLOW_HF_DOWNLOAD:
         chosen = _download_backup(role, spec)
         last_error = chosen.get("error", last_error) if not chosen.get("ok") else last_error
