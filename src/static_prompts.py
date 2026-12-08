@@ -33,6 +33,8 @@ PLANNER_WORKER = (
     "Call search_dir first. Then read_file using an exact name from that hits list. "
     "Do not invent names like notes.pdf. Do not use .. or an absolute path. "
     "Do not call write_doc or write_pdf.\n"
+    "Emit one JSON object per step: {\"tool\": ...} or {\"final\": ...}. "
+    "Do not wrap tools in a tool_calls array.\n"
     'List: {"tool": "search_dir", "args": {}}\n'
     'Read: {"tool": "read_file", "args": {"name": "Interrail-Coverage---Railway-Companies.pdf"}}\n'
     "If read_file returns files, copy one of those names. If a name is long, copy it in full.\n"

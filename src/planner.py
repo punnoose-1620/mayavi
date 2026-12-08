@@ -432,7 +432,11 @@ def run_planner_session(
                 update_plan(pack, answer)
     elif answer and not is_tool_stub(answer):
         update_plan(pack, answer)
-    pdfs: list[dict[str, str]] = list(result.get("pdfs") or [])
+    pdfs: list[dict[str, str]] = [
+        row
+        for row in (result.get("pdfs") or [])
+        if isinstance(row, dict) and str(row.get("name") or "") == PLAN_PDF
+    ]
     if finalize:
         if status:
             status("Planner: writing plan.pdf")
@@ -469,7 +473,22 @@ def search_dir_tool(pack: Path, **kwargs: Any) -> dict[str, Any]:
 
 
 def is_tool_stub(text: str) -> bool:
-    return bool(_TOOL_STUB.search((text or "").strip()))
+    body = (text or "").strip()
+    if not body:
+        return False
+    if _TOOL_STUB.search(body):
+        return True
+    if body[:1] != "{":
+        return False
+    try:
+        blob = json.loads(body)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(blob, dict):
+        return False
+    if blob.get("tool_calls") or blob.get("tool"):
+        return not str(blob.get("final") or "").strip()
+    return False
 
 
 def _title_word(word: str) -> str:

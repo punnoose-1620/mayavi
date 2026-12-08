@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.23] - 2026-12-08
+
+**Planner tool JSON.** A worker `tool_calls` array is unwrapped and run as factory tools instead of being shown as the answer or written into `plan.md`. Pack source PDFs are no longer listed as Save-to-PDF rows under the folder chip (`plan.md` / `plan.pdf` stay as artifacts).
+
 ## [1.3.22] - 2026-12-08
 
 **Planner folder chip.** The chat no longer lists every uploaded pack file under the turn. The user card shows the folder name and count. The bot card shows a clickable folder chip; a popup lists source files with Open and Save to PDF. `plan.md` stays the existing View / Download artifact.

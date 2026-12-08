@@ -1023,15 +1023,43 @@ def _is_tool_dump(text: str) -> bool:
         return True
     if body.startswith('{"final"') or body.startswith('{ "final"'):
         return True
+    if body.startswith('{"tool_calls"') or body.startswith('{ "tool_calls"'):
+        return True
     blobs = _extract_json_objects(text)
     if not blobs:
         return False
     first = blobs[0]
     if not isinstance(first, dict):
         return False
+    if first.get("tool_calls"):
+        return True
     if first.get("tool") and not first.get("final"):
         return True
     return "final" in first and not str(first.get("final") or "").strip()
+
+
+def _tool_item(blob: dict[str, Any]) -> dict[str, Any] | None:
+    """One factory tool call from a model JSON object."""
+    tool = str(blob.get("tool") or blob.get("name") or "").strip()
+    args = blob.get("args")
+    if args is None:
+        args = blob.get("arguments")
+    fn = blob.get("function")
+    if isinstance(fn, dict):
+        tool = tool or str(fn.get("name") or "").strip()
+        if args is None:
+            args = fn.get("arguments")
+    if not tool:
+        return None
+    if isinstance(args, str):
+        try:
+            parsed = json.loads(args)
+            args = parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            args = {}
+    if not isinstance(args, dict):
+        args = {}
+    return {"tool": tool, "args": args}
 
 
 def _parse_all_model_output(raw: str) -> list[dict[str, Any]]:
@@ -1043,8 +1071,20 @@ def _parse_all_model_output(raw: str) -> list[dict[str, Any]]:
     for blob in blobs:
         if not isinstance(blob, dict):
             continue
-        if blob.get("tool"):
-            items.append({"tool": blob["tool"], "args": blob.get("args") or {}})
+        calls = blob.get("tool_calls")
+        if isinstance(calls, list):
+            for call in calls:
+                if isinstance(call, dict):
+                    item = _tool_item(call)
+                    if item:
+                        items.append(item)
+            cand = str(blob.get("final") or "").strip()
+            if cand:
+                items.append({"final": cand})
+            continue
+        item = _tool_item(blob) if blob.get("tool") else None
+        if item:
+            items.append(item)
         elif blob.get("final"):
             items.append({"final": str(blob["final"])})
     return items
@@ -1719,7 +1759,8 @@ def keep_summary_url(run: Run) -> str | None:
 def _pdf_artifacts(run: Run) -> list[dict[str, str]]:
     root = config.OUTPUTS.resolve()
     rows: list[dict[str, str]] = []
-    for path in file_tools.pdf_paths_for_run(run.run_id, run.keep_path):
+    keep = None if run.planner_pack else run.keep_path
+    for path in file_tools.pdf_paths_for_run(run.run_id, keep):
         try:
             rel = path.resolve().relative_to(root)
         except ValueError:
