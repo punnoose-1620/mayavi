@@ -41,6 +41,19 @@ PLANNER_WORKER = (
     '{"final": "the same Markdown plan the user should read"}.\n'
 )
 
+PLANNER_WEB = (
+    "Live web is on for this plan. search_web is for facts, prices, news, and vague questions "
+    "(15 searches this prompt). Copy titles and snippets. Do not call browse_url on a search-result URL — "
+    "those are not Chromium seeds.\n"
+    "browse_url opens a page only if that URL already appears in the pack or this brief. "
+    "The first open of that site is hop 0. Same-site clicks are hops 1–10. Reloading the same URL does not spend a hop. "
+    "Do not fetch google.com/search. Do not call get_url or post_url.\n"
+    "On a follow-up you may recrawl a previously successful browse (2 hops, 2 retries) using its content hint. "
+    "Do not reopen hard-failed pages (captcha, 403, 404). Cite URLs you actually opened.\n"
+    'Search: {"tool": "search_web", "args": {"query": "ICE Berlin Munich timetable"}}\n'
+    'Open a seed URL: {"tool": "browse_url", "args": {"url": "https://www.bahn.de/"}}\n'
+)
+
 NO_TOOLS = 'Prefer a direct reply: {"final": "answer for the user"}. Do not call tools.\n'
 
 NO_SANDBOX_EXECUTE = (
@@ -232,6 +245,8 @@ def _ops_needed(value: str | None) -> bool:
 def prefer(run: Run, agent: Agent) -> str:
     need_tools = _ops_needed(run.file_ops) or run.web or run.mail_cal != "off" or run.level == "large"
     if str(getattr(run, "planner_pack", "") or "") or str(getattr(run, "shape", "") or "") == "planner":
+        if run.web:
+            return PLANNER_WORKER + PLANNER_WEB
         return PLANNER_WORKER
     if getattr(run, "job", False) or str(getattr(run, "shape", "") or "") == "job":
         return JOB_WORKER + TOOL_LOOP

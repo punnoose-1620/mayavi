@@ -1,4 +1,4 @@
-"""Filename-only file tools for a planner pack. No write_doc / write_pdf."""
+"""Filename-only file tools plus capped search_web / browse_url. No write_doc / write_pdf."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ from typing import Any
 
 import logger
 import planner
+import planner_web
 from store import Agent, Run
 
 
 def bind(run: Run, agent: Agent) -> dict[str, Any]:
     pack = Path(str(getattr(run, "planner_pack", "") or ""))
     aid = agent.agent_name
-    return {
+    tools: dict[str, Any] = {
         "search_dir": lambda **kw: _done(run, aid, "search_dir", planner.search_dir_tool(pack, **kw)),
         "read_file": lambda **kw: _done(
             run,
@@ -35,6 +36,20 @@ def bind(run: Run, agent: Agent) -> dict[str, Any]:
             planner.update_plan(pack, str(kw.get("content") or "")),
         ),
     }
+    if run.web:
+        tools["search_web"] = lambda **kw: _done(
+            run,
+            aid,
+            "search_web",
+            planner_web.search_web(run, pack, str(kw.get("query") or ""), kw.get("max_n") or 10),
+        )
+        tools["browse_url"] = lambda **kw: _done(
+            run,
+            aid,
+            "browse_url",
+            planner_web.browse_url(run, pack, str(kw.get("url") or "")),
+        )
+    return tools
 
 
 def _done(run: Run, agent_name: str, tool: str, result: dict[str, Any]) -> dict[str, Any]:

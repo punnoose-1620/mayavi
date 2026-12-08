@@ -1015,8 +1015,11 @@
       }
       const skillOn = Boolean(selectedSkill());
       const expenses = expensesEl.checked;
-      if (jobEl.checked || skillOn || updateEl.checked || expenses) {
+      if (jobEl.checked || (skillOn && !plannerOn()) || updateEl.checked || expenses) {
         webEl.checked = false;
+        gmailEl.checked = false;
+        calendarEl.checked = false;
+      } else if (plannerOn()) {
         gmailEl.checked = false;
         calendarEl.checked = false;
       }
@@ -2401,7 +2404,7 @@
             expenses: loggingExpenses,
             skill: selectedSkill(),
             update_profile: updating,
-            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
+            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && !loggingExpenses && (!selectedSkill() || plannerOn()),
             gmail: gmailEl.checked && !gmailEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
             calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
             git_remote: codingEl.checked ? (repoEl.value || "").trim() : "",
@@ -2635,6 +2638,8 @@
     }).catch((err) => add("progress", String(err)));
     const CAREER_OPS_OFFLINE =
       "Without internet, Career-ops can score a pasted job, summarize the tracker, and draft a cover from pasted text. Checking a job URL and scanning portals need the internet.";
+    const PLANNER_OFFLINE =
+      "Planner cannot look up the web right now because of poor network connectivity. You can still plan from the brief and any uploaded files.";
 
     function paintHealth(data) {
       const netOn = Boolean(data && data.net);
@@ -2652,9 +2657,14 @@
         mongoEl.title = mongoOn ? "Database is connected" : "Database is offline — saving locally";
       }
       for (const row of skillRows) {
-        if (row.id !== "career-ops" || !row.label) continue;
-        row.label.classList.toggle("warn-offline", !netOn);
-        row.label.title = netOn ? (row.label.dataset.baseTitle || "") : CAREER_OPS_OFFLINE;
+        if (!row.label) continue;
+        if (row.id === "career-ops") {
+          row.label.classList.toggle("warn-offline", !netOn);
+          row.label.title = netOn ? (row.label.dataset.baseTitle || "") : CAREER_OPS_OFFLINE;
+        } else if (row.id === "planner") {
+          row.label.classList.toggle("warn-offline", !netOn);
+          row.label.title = netOn ? (row.label.dataset.baseTitle || "") : PLANNER_OFFLINE;
+        }
       }
     }
 

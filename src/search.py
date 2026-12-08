@@ -238,33 +238,13 @@ def _html_http(query: str, *, num: int, start: int) -> dict[str, Any]:
 
 
 def _html_chromium(query: str, *, num: int, start: int) -> dict[str, Any]:
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return {"ok": False, "error": "chromium_unavailable"}
+    import chromium
+
     url = HTML_ENDPOINT + "?q=" + quote_plus(query)
-    browser = None
-    body = ""
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page(user_agent=_HTML_UA)
-            page.goto(url, wait_until="domcontentloaded", timeout=_TIMEOUT * 1000)
-            body = page.content() or ""
-            browser.close()
-            browser = None
-    except Exception as exc:
-        name = type(exc).__name__
-        lowered = str(exc).lower()
-        if "executable doesn't exist" in lowered or "playwright install" in lowered:
-            return {"ok": False, "error": "chromium_unavailable"}
-        return {"ok": False, "error": name}
-    finally:
-        if browser is not None:
-            try:
-                browser.close()
-            except Exception:
-                pass
+    fetched = chromium.fetch(url, timeout_ms=_TIMEOUT * 1000)
+    if not fetched.get("ok"):
+        return {"ok": False, "error": str(fetched.get("error") or "fail")}
+    body = str(fetched.get("html") or "")
     if _blocked_html(200, body):
         return {"ok": False, "error": "captcha"}
     return {"ok": True, "items": _parse_html_results(body, num=num, start=start)}

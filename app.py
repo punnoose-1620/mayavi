@@ -1111,7 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
                 wanted,
                 coding=coding,
                 git_remote=git_remote,
-                web=web and not job and not update_profile and not skill_id and not expenses,
+                web=web and not job and not update_profile and not expenses and (not skill_id or planner_on),
                 gmail=gmail,
                 calendar=calendar,
                 device_id=device,
@@ -1441,6 +1441,7 @@ class Handler(BaseHTTPRequestHandler):
                         thread_id=thread_id,
                         folder_row=folder_row,
                         folder_meta=folder_meta,
+                        web=web,
                     )
                 elif skill_id:
                     result = skills.get(skill_id).run(

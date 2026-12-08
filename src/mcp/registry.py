@@ -89,6 +89,7 @@ def run_packs(run: Run) -> set[str]:
         out.add("planner")
         out.discard("files.read")
         out.discard("files.write")
+        out.discard("web")
     return out
 
 

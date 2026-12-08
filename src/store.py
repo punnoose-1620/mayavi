@@ -135,6 +135,7 @@ class Run:
     job: bool = False
     update_profile: bool = False
     planner_pack: str = ""
+    planner_web_state: dict[str, Any] = field(default_factory=dict)
 
 
 _RUNS: dict[str, Run] = {}

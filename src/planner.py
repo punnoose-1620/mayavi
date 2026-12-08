@@ -26,7 +26,7 @@ PDF_MAX_BYTES = 2 * 1024 * 1024
 MAX_FILES = 40
 MAX_FILE_BYTES = 20 * 1024 * 1024
 THIN_PAGE = 40
-_HIDDEN = {TASK_JSON, PLAN_PDF}
+_HIDDEN = {TASK_JSON, PLAN_PDF, "visits.json"}
 _NAME = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _FINALIZE = re.compile(r"[/\\]finalize", re.I)
 _DOC_EXT = {".pdf", ".html", ".htm", ".txt", ".md", ".csv", ".json", ".docx", ".xlsx"}
@@ -71,7 +71,7 @@ _MONTH_ABBR = {
 
 MENU = """Planner is on. Describe the plan (dates, constraints, people). A research folder is optional.
 
-The local model reads files in this notebook's pack by filename, rewrites plan.md each turn, and the host turns that Markdown into plan.pdf when the prompt includes /finalize (or \\finalize)."""
+The local model reads files in this notebook's pack by filename, rewrites plan.md each turn, and the host turns that Markdown into plan.pdf when the prompt includes /finalize (or \\finalize). Check Web to search or open URLs from the pack or brief."""
 
 
 def wants_finalize(prompt: str) -> bool:
@@ -353,6 +353,7 @@ def run_planner_session(
     thread_id: str | None = None,
     folder_row: dict[str, Any] | None = None,
     folder_meta: dict[str, Any] | None = None,
+    web: Any = False,
 ) -> dict[str, Any]:
     """Create or continue a planner notebook, then run the factory tool loop."""
     from skills import host
@@ -398,10 +399,16 @@ def run_planner_session(
         return out
     if status:
         status("Planner: writing the plan")
-    extra = (
-        file_listing(pack)
-        + "\nRewrite plan.md with update_plan before the user-facing final. "
-        "Ground the plan in pack files. Do not invent sources."
+    extra = file_listing(pack)
+    if web:
+        import planner_web
+
+        extra += "\n" + planner_web.visit_listing(pack)
+    extra += (
+        "\nRewrite plan.md with update_plan before the user-facing final. "
+        "Ground the plan in pack files"
+        + (" and pages you actually opened" if web else "")
+        + ". Do not invent sources."
     )
     import executor
     import router
@@ -415,6 +422,7 @@ def run_planner_session(
         extra_system=extra,
         lift_small_thread=False,
         planner_pack=str(pack),
+        web=bool(web),
     )
     answer = str(result.get("answer") or "").strip()
     existing = (pack / PLAN_MD).read_text(encoding="utf-8", errors="replace") if (pack / PLAN_MD).is_file() else ""

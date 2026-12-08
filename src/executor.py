@@ -251,6 +251,7 @@ def run_session(
     caller_agent: str = "",
     lift_small_thread: bool = True,
     planner_pack: str = "",
+    web: Any = None,
 ) -> dict[str, Any]:
     """Map router fields to a tier, spawn the factory, return one user-facing answer."""
     from router import lift_ops_from_prompt, mapRoute
@@ -288,12 +289,14 @@ def run_session(
     run.coding = bool(mapped.get("coding"))
     run.git_remote = mapped.get("git_remote") or None
     run.web = bool(mapped.get("web"))
+    if web is not None:
+        run.web = bool(web)
     run.gmail = bool(mapped.get("gmail"))
     run.calendar = bool(mapped.get("calendar"))
     if run.planner_pack:
         run.shape = "planner"
         run.coding = False
-        run.web = False
+        run.web = bool(web)
         run.gmail = False
         run.calendar = False
         run.mail_cal = "off"
@@ -306,6 +309,10 @@ def run_session(
         keep = _Path(run.planner_pack)
         if keep.is_dir():
             run.keep_path = keep
+            if run.web:
+                import planner_web
+
+                planner_web.attach(run, keep, run.user_prompt)
     if run.sources:
         logger.finish(
             event="tool",
@@ -323,7 +330,7 @@ def run_session(
     if blackboard.shipped_keep_paths(run.thread):
         if not _ops_needed(run.file_ops):
             run.file_ops = "1"
-    if run.web:
+    if run.web and not run.planner_pack:
         import web_research
 
         web_research.gather(run)
@@ -331,7 +338,7 @@ def run_session(
     try:
         if run.level == "small":
             answer = ""
-            if run.web and str(getattr(run, "web_digest", "") or "").strip():
+            if run.web and not run.planner_pack and str(getattr(run, "web_digest", "") or "").strip():
                 import web_research
 
                 answer = web_research.synthesize(run)
@@ -644,7 +651,12 @@ def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
         )
     agent.history.append({"role": "system", "content": system})
     agent.history.append({"role": "user", "content": user})
-    max_steps = 5 if run.committee is not None else (12 if run.planner_pack else 8)
+    if run.committee is not None:
+        max_steps = 5
+    elif run.planner_pack:
+        max_steps = 24 if run.web else 12
+    else:
+        max_steps = 8
     final = ""
     for _ in range(max_steps):
         raw = _generate(run, agent, agent.history)
@@ -1175,6 +1187,7 @@ _TOOL_PARAMS = {
     "mkdir": {"directory", "name"},
     "get_url": {"url", "start", "end"},
     "search_web": {"query", "max_n", "start", "end"},
+    "browse_url": {"url"},
     "post_url": {"url", "body", "content_type", "start", "end"},
     "resetSession": set(),
     "viewSessionDetails": set(),
