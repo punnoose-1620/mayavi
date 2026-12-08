@@ -145,6 +145,73 @@
     .card.bot { align-self: flex-start; }
     .card.planner-turn { cursor: pointer; }
     .card.planner-turn:hover { border-color: var(--accent); }
+    .pack-folder {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0 0;
+      padding: 6px 10px;
+      width: 100%;
+      max-width: 100%;
+      border: 1px solid #3a3a3a;
+      border-radius: 10px;
+      background: #252525;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .pack-folder:hover { border-color: var(--accent); }
+    .pack-folder.static { cursor: default; }
+    .pack-folder.static:hover { border-color: #3a3a3a; }
+    .pack-folder .fa-folder { color: var(--accent); }
+    .pack-folder .pack-folder-name {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .pack-folder .pack-folder-count { color: var(--muted); flex: 0 0 auto; }
+    #pack-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      background: rgba(0, 0, 0, 0.55);
+    }
+    #pack-overlay[hidden] { display: none !important; }
+    #pack-dialog {
+      width: min(520px, 100%);
+      max-height: min(72vh, 560px);
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border: 1px solid #4a4a4a;
+      border-radius: 14px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    }
+    #pack-dialog h2 {
+      margin: 0;
+      padding: 14px 16px 10px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    #pack-list {
+      overflow: auto;
+      padding: 0 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    #pack-list .artifact { margin: 0; }
+    #pack-dialog .pack-close {
+      margin: 0 16px 14px auto;
+    }
     .card-title {
       margin-bottom: 4px;
       font-size: 12px;
@@ -755,7 +822,9 @@
     html.compact .clear-pick,
     html.compact .actions button,
     html.compact .actions a,
-    html.compact .artifact-btn {
+    html.compact .artifact-btn,
+    html.compact .pack-folder,
+    html.compact .pack-close {
       min-height: 44px;
       touch-action: manipulation;
     }
@@ -889,6 +958,13 @@
       <span style="width:64px"></span>
     </div>
   </div>
+  <div id="pack-overlay" hidden>
+    <div id="pack-dialog" role="dialog" aria-modal="true" aria-labelledby="pack-dialog-title">
+      <h2 id="pack-dialog-title">Folder</h2>
+      <div id="pack-list"></div>
+      <button type="button" class="artifact-btn pack-close" id="pack-close">Close</button>
+    </div>
+  </div>
   <div id="notebook-row">
     <label for="thread">Notebook</label>
     <select id="thread">
@@ -976,7 +1052,7 @@
       host.classList.add("planner-turn");
       host.title = "Continue this plan";
       host.addEventListener("click", (e) => {
-        if (e.target.closest("a, button")) return;
+        if (e.target.closest("a, button, .pack-folder, #pack-overlay")) return;
         applyPlannerNotebook(turn.thread_id);
       });
     }
@@ -1142,27 +1218,129 @@
       return row;
     }
 
+    function downloadQuery(dir, name) {
+      let query = "file=" + encodeURIComponent(name) + "&device=" + encodeURIComponent(deviceId());
+      if (dir) query = "dir=" + encodeURIComponent(dir) + "&" + query;
+      return query;
+    }
+
+    function packFiles(pack) {
+      const rows = [];
+      for (const item of (pack && pack.files) || []) {
+        const name = typeof item === "string" ? item : (item && item.name) || "";
+        if (!name) continue;
+        rows.push({
+          name,
+          kind: (item && item.kind) || "",
+        });
+      }
+      return rows;
+    }
+
+    function folderChip(pack) {
+      const files = packFiles(pack);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pack-folder";
+      const icon = document.createElement("i");
+      icon.className = "fa-solid fa-folder";
+      icon.setAttribute("aria-hidden", "true");
+      const title = document.createElement("span");
+      title.className = "pack-folder-name";
+      title.textContent = (pack && pack.name) || "Folder";
+      const count = document.createElement("span");
+      count.className = "pack-folder-count";
+      count.textContent = files.length === 1 ? "1 file" : files.length + " files";
+      btn.append(icon, title, count);
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openPackModal(pack);
+      });
+      return btn;
+    }
+
+    function addPackFolder(turn, host) {
+      const pack = turn && turn.pack;
+      if (!host || !pack || !packFiles(pack).length) return;
+      host.appendChild(folderChip(pack));
+    }
+
+    function openPackModal(pack) {
+      const overlay = document.getElementById("pack-overlay");
+      const list = document.getElementById("pack-list");
+      const heading = document.getElementById("pack-dialog-title");
+      if (!overlay || !list) return;
+      const files = packFiles(pack);
+      const dir = (pack && pack.dir) || "";
+      if (heading) heading.textContent = (pack && pack.name) || "Folder";
+      list.replaceChildren();
+      if (!files.length) {
+        const empty = document.createElement("div");
+        empty.className = "file-line";
+        empty.textContent = "No files in this folder.";
+        list.appendChild(empty);
+      }
+      for (const file of files) {
+        const row = document.createElement("div");
+        row.className = "artifact";
+        const label = document.createElement("span");
+        label.className = "artifact-name";
+        label.textContent = file.name;
+        row.appendChild(label);
+        if (dir) {
+          const query = downloadQuery(dir, file.name);
+          const view = document.createElement("a");
+          view.className = "artifact-btn";
+          view.href = "/download?" + query;
+          view.target = "_blank";
+          view.rel = "noopener";
+          view.textContent = "Open";
+          view.addEventListener("click", (ev) => ev.stopPropagation());
+          row.appendChild(view);
+          const save = document.createElement("a");
+          save.className = "artifact-btn";
+          save.href = "/download?" + query + "&download=1";
+          save.setAttribute("download", file.name);
+          save.textContent = "Save to PDF";
+          save.addEventListener("click", (ev) => ev.stopPropagation());
+          row.appendChild(save);
+        }
+        list.appendChild(row);
+      }
+      overlay.hidden = false;
+    }
+
+    function closePackModal() {
+      const overlay = document.getElementById("pack-overlay");
+      if (overlay) overlay.hidden = true;
+    }
+
     function appendSelection(host, item) {
       if (!host || !item) return;
-      const entries = item.entries || [];
+      const entries = item.entries || item.files || [];
       if (item.kind === "file" || item.kind === "image") {
         const name = (entries[0] && entries[0].name) || item.name || "file";
         host.appendChild(fileLine(name, false));
         return;
       }
-      const title = document.createElement("div");
-      title.className = "folder-title";
-      title.textContent = item.name || "Folder";
-      host.appendChild(title);
+      let n = 0;
       for (const entry of entries) {
-        if (entry && entry.name) host.appendChild(fileLine(entry.name, true));
+        if (entry && entry.name) n += 1;
       }
-      if (item.truncated) {
-        const more = document.createElement("div");
-        more.className = "file-line";
-        more.textContent = "- … only the first 40 files";
-        host.appendChild(more);
-      }
+      const line = document.createElement("div");
+      line.className = "pack-folder static";
+      const icon = document.createElement("i");
+      icon.className = "fa-solid fa-folder";
+      icon.setAttribute("aria-hidden", "true");
+      const title = document.createElement("span");
+      title.className = "pack-folder-name";
+      title.textContent = item.name || "Folder";
+      const count = document.createElement("span");
+      count.className = "pack-folder-count";
+      count.textContent = n === 1 ? "1 file" : n + " files";
+      line.append(icon, title, count);
+      host.appendChild(line);
     }
 
     function showSelection(el, item) {
@@ -1652,6 +1830,17 @@
       cameraBtn.addEventListener("click", openCamera);
       document.getElementById("camera-cancel").addEventListener("click", stopCamera);
       document.getElementById("camera-shutter").addEventListener("click", takePicture);
+      const packOverlay = document.getElementById("pack-overlay");
+      const packClose = document.getElementById("pack-close");
+      if (packClose) packClose.addEventListener("click", closePackModal);
+      if (packOverlay) {
+        packOverlay.addEventListener("click", (ev) => {
+          if (ev.target === packOverlay) closePackModal();
+        });
+      }
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && packOverlay && !packOverlay.hidden) closePackModal();
+      });
       for (const button of document.querySelectorAll(".clear-pick, .chip-clear")) {
         button.addEventListener("click", () => dropHandle(button.dataset.clear));
       }
@@ -1911,6 +2100,7 @@
       const host = card("bot");
       wirePlannerCard(host, turn);
       addBot(turn, host);
+      addPackFolder(turn, host);
       addArtifacts(turn, host);
       addDocuments(turn, host);
       addActions(turn, host);
@@ -2478,6 +2668,7 @@
               const bot = card("bot");
               wirePlannerCard(bot, payload);
               addBot(payload, bot);
+              addPackFolder(payload, bot);
               addArtifacts(payload, bot);
               addDocuments(payload, bot);
               addActions(payload, bot);

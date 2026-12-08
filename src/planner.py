@@ -395,6 +395,7 @@ def run_planner_session(
         out = host.result("planner", stub, notices=notices, documents=documents)
         out["thread_id"] = thread["id"]
         out["run_id"] = ""
+        out["pack"] = pack_folder(pack)
         return out
     if status:
         status("Planner: writing the plan")
@@ -458,6 +459,7 @@ def run_planner_session(
     result["thread_id"] = thread["id"]
     result["documents"] = _documents(pack, finalize=finalize)
     result["pdfs"] = pdfs
+    result["pack"] = pack_folder(pack)
     result["ok"] = True
     return result
 
@@ -751,6 +753,21 @@ def _documents(pack: Path, *, finalize: bool) -> list[dict[str, str]]:
     if finalize and (pack / PLAN_PDF).is_file():
         rows.append({"name": PLAN_PDF, "dir": rel, "kind": "pdf"})
     return rows
+
+
+def pack_folder(pack: Path) -> dict[str, Any]:
+    """Source files for the chat folder chip. plan.md / plan.pdf stay as artifacts."""
+    task = load_task(pack)
+    title = str(task.get("folder_name") or task.get("title") or pack.name or "Folder").strip() or "Folder"
+    files: list[dict[str, str]] = []
+    if pack.is_dir():
+        for path in sorted(pack.iterdir()):
+            if not path.is_file() or _hidden(path.name):
+                continue
+            if path.name in {PLAN_MD, PLAN_PDF}:
+                continue
+            files.append({"name": path.name, "kind": path.suffix.lower().lstrip(".")})
+    return {"name": title, "dir": pack_rel(pack), "files": files}
 
 
 def _uniq(items: list[str]) -> list[str]:

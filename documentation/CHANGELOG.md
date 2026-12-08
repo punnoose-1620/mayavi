@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.22] - 2026-12-08
+
+**Planner folder chip.** The chat no longer lists every uploaded pack file under the turn. The user card shows the folder name and count. The bot card shows a clickable folder chip; a popup lists source files with Open and Save to PDF. `plan.md` stays the existing View / Download artifact.
+
 ## [1.3.21] - 2026-12-08
 
 **Planner read_file.** Pack reads resolve a unique filename (exact, stem, or distinctive substring) instead of requiring a byte-for-byte `name`. A miss returns `not_found` / `ambiguous` plus the pack `files` list. `notes.pdf` in the worker prompt is no longer the example. Host does not overwrite `plan.md` with `The last tool failed (not_found).`
