@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 from skills import host
-from skills.registry import Skill, register
+from skills.registry import Skill, register, strip_marks
 
 _SKILL_ID = "patent_relevance"
 _N_CTX = 8192
@@ -315,7 +315,7 @@ def run_turn(
     no_model: bool = False,
     complete=None,
 ) -> dict:
-    text = (prompt or "").strip()
+    text = strip_marks(prompt)
     if not text or text.lower() in {"help", "menu", "?"}:
         return host.result(_SKILL_ID, MENU)
 
@@ -377,5 +377,6 @@ register(
         title="Local model only. Paste patent JSON + candidate products; returns relevance scores.",
         run=run_turn,
         flag="patent_relevance",
+        ui=False,
     )
 )

@@ -66,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
         chosen.append("career-ops")
     if args.humanizer and "humanizer" not in chosen:
         chosen.append("humanizer")
+    named = skills.prompt_selects(prompt)
+    if named and named not in chosen and not args.code:
+        chosen.append(named)
     if len(chosen) > 1:
         print("Use one skill at a time.", file=sys.stderr, flush=True)
         return 2
@@ -87,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"working ({skill.id}) — local model only…", flush=True)
         try:
             result = skill.run(
-                prompt,
+                skills.strip_marks(prompt),
                 lambda text: print(text, file=sys.stderr, flush=True),
                 no_model=args.no_model,
             )

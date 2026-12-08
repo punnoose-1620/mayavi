@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.18] - 2026-12-08
+
+Patent relevance stays a host skill (`python main.py --skill patent_relevance`, or `POST /turns` with `"skill": "patent_relevance"`). It is no longer a chat checkbox (`GET /skills` omits it). In chat or a CLI prompt, include `/patent-relevance` or `\patent-relevance` (any case) to select it. Coding, Job, Expenses, and Update profile still win over that mark.
+
 ## [1.3.17] - 2026-12-07
 
 Composer paperclip and camera sit inside the prompt field. The paperclip opens a bubble (file / folder). The camera asks for permission and opens a live preview; if that is not available it falls back to the image picker. Attachments list between the options grid and the composer. One photo at a time (`1 image selected`); the camera icon hides until that chip is cleared. Send still submits. Select file / folder / Take receipt photo are gone from the options row; Coding's project folder stays next to GitHub.

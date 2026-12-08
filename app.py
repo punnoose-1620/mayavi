@@ -1424,7 +1424,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             try:
                 if skill_id:
-                    result = skills.get(skill_id).run(prompt, status, device_id=device_id, no_model=NO_MODEL)
+                    result = skills.get(skill_id).run(
+                        skills.strip_marks(prompt),
+                        status,
+                        device_id=device_id,
+                        no_model=NO_MODEL,
+                    )
                 elif expenses:
                     result = expense.run_expense(
                         prompt,

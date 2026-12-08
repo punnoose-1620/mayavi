@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 _SKILLS: dict[str, "Skill"] = {}
 _LOADED = False
+_PATENT_MARK = re.compile(r"[/\\]patent-relevance", re.I)
 
 
 class Skill:
-    def __init__(self, *, id: str, label: str, title: str, run: Callable[..., dict], flag: str = ""):
+    def __init__(
+        self,
+        *,
+        id: str,
+        label: str,
+        title: str,
+        run: Callable[..., dict],
+        flag: str = "",
+        ui: bool = True,
+    ):
         self.id = id
         self.label = label
         self.title = title
         self.run = run
         self.flag = flag
+        self.ui = ui
 
     def public(self) -> dict[str, str]:
         return {"id": self.id, "label": self.label, "title": self.title}
@@ -32,7 +44,20 @@ def get(skill_id: str) -> Skill | None:
 
 
 def listed() -> list[dict[str, str]]:
-    return [skill.public() for skill in _SKILLS.values()]
+    """Skills the chat UI may show as checkboxes. Hidden skills stay callable by id or slash mark."""
+    return [skill.public() for skill in _SKILLS.values() if skill.ui]
+
+
+def prompt_selects(prompt: str) -> str:
+    """Hidden skills the user named in the prompt. Empty when they did not."""
+    if _PATENT_MARK.search(prompt or ""):
+        return "patent_relevance"
+    return ""
+
+
+def strip_marks(prompt: str) -> str:
+    """Drop slash skill tokens so the rest of the prompt (JSON, notes) can parse."""
+    return _PATENT_MARK.sub(" ", prompt or "").strip()
 
 
 def selected(body: dict | None) -> tuple[str, str | None]:
@@ -45,6 +70,10 @@ def selected(body: dict | None) -> tuple[str, str | None]:
     for skill in _SKILLS.values():
         if skill.flag and payload.get(skill.flag) and skill.id not in ids:
             ids.append(skill.id)
+    named = prompt_selects(str(payload.get("prompt") or ""))
+    blocked = any(payload.get(key) for key in ("coding", "job", "expenses", "update_profile"))
+    if named and named not in ids and not blocked:
+        ids.append(named)
     if len(ids) > 1:
         return "", "many_skills"
     if not ids:

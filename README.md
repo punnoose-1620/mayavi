@@ -7,7 +7,7 @@ Local multi-agent runtime that routes a user request into a **small**, **medium*
 
 It is designed to run on a single machine (overnight / sequential). It does **not** keep five models in RAM. Weights come from Hugging Face as GGUF files. Inference uses llama.cpp (`llama-cpp-python`).
 
-Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.md), newest version **first**. The current feature set is **1.3.17**.
+Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.md), newest version **first**. The current feature set is **1.3.18**.
 
 ## Documentation
 
@@ -238,7 +238,7 @@ python main.py --provider microsoft PROMPT
 | `--code` | Run the sequential coding committee. Without this flag the router never maps a job to that loop. |
 | `--career-ops` | Host-owned career-ops path. The local GGUF scores and writes. Node scripts only check a URL or scan portals. A cover letter is rewritten once when the humanizer checkout is present. |
 | `--humanizer` | Host-owned humanizer path. One local rewrite of pasted formal text. Same as `--skill humanizer`. |
-| `--skill patent_relevance` | Host-owned patent–product relevance path. Paste patent JSON + candidate products; the local GGUF returns skeptical relevance scores (JSON only). Same as the UI **Patent relevance** checkbox. |
+| `--skill patent_relevance` | Host-owned patent–product relevance path. Paste patent JSON + candidate products; the local GGUF returns skeptical relevance scores (JSON only). Not a chat checkbox: in the UI or CLI prompt, include `/patent-relevance` or `\\patent-relevance` (any case). |
 | `--web` | Factory live search (CSE → SerpAPI → ScraperAPI). The only way workers get `search_web` / `get_url`. Does not pick the coding committee and does not jump the job to medium. Coding + web searches first, then pins a digest for the committee. |
 | `--repo URL` | Coding only. `https://github.com/owner/repo` enables git tools; empty or invalid hides them. Local keep commits still happen. |
 | `--no-model` | Heuristic routing + stub replies. Does not load GGUFs. Use this before weights exist. |
@@ -420,7 +420,7 @@ If a log write fails: warn and continue only on small/medium with `mail_cal=off`
 | `src/coding/rules.md` | Injected on every coding committee run |
 | `documentation/Hardware Requirements.md` | Ubuntu/Windows, headless vs desktop, named NVIDIA and Ryzen SKUs |
 | `documentation/Server Hardware.md` | Headless box cart (CPU, GPU, disks) |
-| `documentation/CHANGELOG.md` | Hand-written release history, newest first (never updated automatically). Current version **1.3.17**. |
+| `documentation/CHANGELOG.md` | Hand-written release history, newest first (never updated automatically). Current version **1.3.18**. |
 | `documentation/Multi-Phase Testing (Testing Plan).md` | Multi-phase eval plan |
 | `documentation/Multi-Phase Testing (Results).md` | Multi-phase eval results |
 | `documentation/Memory Board Continuity (Results).md` | Memory-board continuity results |
