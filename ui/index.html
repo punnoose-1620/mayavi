@@ -143,6 +143,8 @@
     }
     .card.you { align-self: flex-end; }
     .card.bot { align-self: flex-start; }
+    .card.planner-turn { cursor: pointer; }
+    .card.planner-turn:hover { border-color: var(--accent); }
     .card-title {
       margin-bottom: 4px;
       font-size: 12px;
@@ -945,6 +947,40 @@
       return row ? row.id : "";
     }
 
+    function plannerOn() {
+      return selectedSkill() === "planner";
+    }
+
+    function allowChatFolder() {
+      return !jobEl.checked && !updateEl.checked && !expensesEl.checked && (!selectedSkill() || plannerOn());
+    }
+
+    function isPlannerTurn(turn) {
+      return Boolean(turn && (turn.shape === "planner" || turn.level === "planner"));
+    }
+
+    function applyPlannerNotebook(threadId) {
+      const id = String(threadId || "");
+      if (!id) return Promise.resolve();
+      const row = skillRows.find((item) => item.id === "planner");
+      if (row) {
+        row.input.checked = true;
+        clearSkills("planner");
+        syncModes("skill");
+      }
+      return loadThreads(id);
+    }
+
+    function wirePlannerCard(host, turn) {
+      if (!host || !isPlannerTurn(turn) || !turn.thread_id) return;
+      host.classList.add("planner-turn");
+      host.title = "Continue this plan";
+      host.addEventListener("click", (e) => {
+        if (e.target.closest("a, button")) return;
+        applyPlannerNotebook(turn.thread_id);
+      });
+    }
+
     function clearSkills(except) {
       for (const row of skillRows) {
         if (row.id !== except) row.input.checked = false;
@@ -989,7 +1025,9 @@
       seedWrap.classList.toggle("open", coding);
       promptEl.placeholder = expenses
         ? "Who, what, or extra notes (optional if you have a photo)"
-        : "Ask something";
+        : plannerOn()
+          ? "Brief, dates, constraints (folder optional)"
+          : "Ask something";
       refreshToolsToggle();
     }
 
@@ -1868,6 +1906,7 @@
     function paintTurn(turn) {
       paintUser(turn.prompt || "", turn.attachments || []);
       const host = card("bot");
+      wirePlannerCard(host, turn);
       addBot(turn, host);
       addArtifacts(turn, host);
       addDocuments(turn, host);
@@ -2227,6 +2266,8 @@
       const data = await res.json();
       const turns = data.turns || [];
       for (const turn of turns) paintTurn(turn);
+      const last = turns[turns.length - 1];
+      if (isPlannerTurn(last) && last.thread_id) await applyPlannerNotebook(last.thread_id);
       if (data.active && (data.active.prompt || (data.active.attachments || []).length)) {
         paintUser(data.active.prompt || "", data.active.attachments || []);
         setProgress(data.active.progress || "Working…", {
@@ -2308,10 +2349,10 @@
             return;
           }
         }
-        if (held.folder && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) {
+        if (held.folder && allowChatFolder()) {
           const label = (held.folder[0].rel || "").split(/[\\/]/)[0] || held.folder[0].file.name;
           folderUpload = await uploadPicked("/upload-folder", held.folder.slice(0, 40), label);
-        } else if (folderHandle && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) {
+        } else if (folderHandle && allowChatFolder()) {
           try {
             folderUpload = await uploadHandle(folderHandle, "/upload-folder");
           } catch (err) {
@@ -2343,7 +2384,7 @@
         host = card("you");
         if (photoUpload) appendSelection(host, photoUpload);
         if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
-        if (folderUpload && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses) appendSelection(host, folderUpload);
+        if (folderUpload && allowChatFolder()) appendSelection(host, folderUpload);
         if (codingEl.checked && seedUpload) appendSelection(host, seedUpload);
         add("msg", prompt || (updating ? "Update profile" : (loggingExpenses ? "Receipt" : "")), host);
         promptEl.value = "";
@@ -2365,7 +2406,10 @@
             calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
             git_remote: codingEl.checked ? (repoEl.value || "").trim() : "",
             seed_id: codingEl.checked && seedUpload ? seedUpload.id : "",
-            folder_id: folderUpload && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses ? folderUpload.id : "",
+            folder_id: folderUpload && allowChatFolder() ? folderUpload.id : "",
+            folder: folderUpload && plannerOn()
+              ? { name: folderUpload.name || "", files: (folderUpload.entries || []).map((row) => row && row.name).filter(Boolean) }
+              : null,
             file_id: fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses ? fileUpload.id : "",
             photo_id: loggingExpenses && photoUpload ? photoUpload.id : "",
           })),
@@ -2429,6 +2473,7 @@
               await clearDraft();
               clearProgress();
               const bot = card("bot");
+              wirePlannerCard(bot, payload);
               addBot(payload, bot);
               addArtifacts(payload, bot);
               addDocuments(payload, bot);
@@ -2445,7 +2490,10 @@
               addCommittee(bits, payload.committee);
               for (const notice of payload.notices || []) bits.push(notice);
               if (bits.length) add("meta", bits.join("  "));
-              if (payload.thread_id) await loadThreads(payload.thread_id);
+              if (payload.thread_id) {
+                if (isPlannerTurn(payload)) await applyPlannerNotebook(payload.thread_id);
+                else await loadThreads(payload.thread_id);
+              }
             }
           }
         }
@@ -2580,10 +2628,10 @@
       refreshToolsToggle();
     }
 
-    restoreDraft().then(() => loadHealth()).catch(() => {});
-    syncDevice().then(() => {
-    loadHistory().catch((err) => add("progress", String(err)));
-    loadThreads().catch((err) => add("progress", String(err)));
+    syncDevice().then(() => restoreDraft()).then(async () => {
+      loadHealth().catch(() => {});
+      try { await loadThreads(); } catch (err) { add("progress", String(err)); }
+      try { await loadHistory(); } catch (err) { add("progress", String(err)); }
     }).catch((err) => add("progress", String(err)));
     const CAREER_OPS_OFFLINE =
       "Without internet, Career-ops can score a pasted job, summarize the tracker, and draft a cover from pasted text. Checking a job URL and scanning portals need the internet.";

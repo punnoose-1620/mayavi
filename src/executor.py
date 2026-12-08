@@ -250,6 +250,7 @@ def run_session(
     extra_system: str = "",
     caller_agent: str = "",
     lift_small_thread: bool = True,
+    planner_pack: str = "",
 ) -> dict[str, Any]:
     """Map router fields to a tier, spawn the factory, return one user-facing answer."""
     from router import lift_ops_from_prompt, mapRoute
@@ -266,9 +267,10 @@ def run_session(
     run.sources = [row for row in (sources or []) if str(row.get("text") or "").strip()]
     run.applicant = str(applicant or "").strip()
     run.device_id = str(device_id or "").strip() or None
-    run.extra_system = str(extra_system or "").strip()[:2000]
+    run.extra_system = str(extra_system or "").strip()[:8000]
     run.caller_agent = str(caller_agent or "").strip()[:80]
     run.lift_small_thread = bool(lift_small_thread)
+    run.planner_pack = str(planner_pack or "").strip()
     store.put_run(run)
     router = createAgent(run_id, "router", "router", parent_agent=None)
     if not router.get("ok"):
@@ -288,6 +290,22 @@ def run_session(
     run.web = bool(mapped.get("web"))
     run.gmail = bool(mapped.get("gmail"))
     run.calendar = bool(mapped.get("calendar"))
+    if run.planner_pack:
+        run.shape = "planner"
+        run.coding = False
+        run.web = False
+        run.gmail = False
+        run.calendar = False
+        run.mail_cal = "off"
+        run.level = "small"
+        run.lift_small_thread = False
+        if not _ops_needed(run.file_ops):
+            run.file_ops = "1"
+        from pathlib import Path as _Path
+
+        keep = _Path(run.planner_pack)
+        if keep.is_dir():
+            run.keep_path = keep
     if run.sources:
         logger.finish(
             event="tool",
@@ -626,7 +644,7 @@ def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
         )
     agent.history.append({"role": "system", "content": system})
     agent.history.append({"role": "user", "content": user})
-    max_steps = 5 if run.committee is not None else 8
+    max_steps = 5 if run.committee is not None else (12 if run.planner_pack else 8)
     final = ""
     for _ in range(max_steps):
         raw = _generate(run, agent, agent.history)
@@ -1195,6 +1213,7 @@ _TOOL_PARAMS = {
     "updateCalendarEvent": {"calendar_id", "event_id", "patch", "scope", "etag"},
     "cancelCalendarEvent": {"calendar_id", "event_id", "scope"},
     "findFreeBusy": {"time_min", "time_max", "attendees"},
+    "update_plan": {"content"},
     "list_notebooks": set(),
     "get_notebook": {"id", "workbook"},
     "read_profile": set(),
@@ -1586,7 +1605,7 @@ def _extra_system_note(run: Run) -> str:
     extra = str(getattr(run, "extra_system", "") or "").strip()
     if not extra:
         return ""
-    return "Additional rules from the invoking agent (do not override the rules above):\n" + extra[:2000] + "\n"
+    return "Additional rules from the invoking agent (do not override the rules above):\n" + extra[:8000] + "\n"
 
 
 def _public_result(result: dict[str, Any]) -> dict[str, Any]:

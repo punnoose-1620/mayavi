@@ -38,6 +38,7 @@ import logger
 import main
 import models
 import persist
+import planner
 import profile
 import router
 import search
@@ -1038,6 +1039,11 @@ class Handler(BaseHTTPRequestHandler):
         if expenses and skill_id:
             self._send_json(400, {"ok": False, "error": "expenses_and_skill"})
             return
+        if not skill_id and not coding and not job and not expenses and not update_profile and wanted:
+            loaded = blackboard.load_thread(wanted, device_id=device)
+            if planner.is_planner_thread(loaded):
+                skill_id = "planner"
+        planner_on = skill_id == "planner"
         if coding and git_remote and seed_id:
             self._send_json(400, {"ok": False, "error": "git_and_folder"})
             return
@@ -1057,16 +1063,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "empty_prompt"})
             return
         file_row = None if expenses else (career.get_upload(file_id) if file_id else None)
-        folder_row = (
-            None
-            if expenses
-            else (career.get_upload(folder_id) if folder_id and not job and not update_profile and not skill_id else None)
-        )
+        folder_ok = bool(folder_id) and not expenses and not job and not update_profile and (not skill_id or planner_on)
+        folder_row = career.get_upload(folder_id) if folder_ok else None
+        raw_folder_meta = (body or {}).get("folder")
+        folder_meta = raw_folder_meta if isinstance(raw_folder_meta, dict) else None
         seed_row = career.get_upload(seed_id) if seed_id and coding else None
         if file_id and not expenses and file_row is None:
             self._send_json(400, {"ok": False, "error": "unknown_upload"})
             return
-        if folder_id and not expenses and not job and not update_profile and not skill_id and folder_row is None:
+        if folder_id and folder_ok and folder_row is None:
             self._send_json(400, {"ok": False, "error": "unknown_upload"})
             return
         if seed_id and coding and seed_row is None:
@@ -1079,7 +1084,7 @@ class Handler(BaseHTTPRequestHandler):
         sources: list[dict[str, str]] = []
         if file_row and not update_profile and not job and not skill_id and not expenses:
             sources.extend(source_documents(str(file_row.get("name") or "file"), "file", str(file_row.get("body") or "")))
-        if folder_row:
+        if folder_row and not planner_on:
             sources.extend(source_documents(str(folder_row.get("name") or "folder"), "folder", str(folder_row.get("body") or "")))
         if seed_row:
             sources.extend(source_documents(str(seed_row.get("name") or "project"), "project", str(seed_row.get("body") or "")))
@@ -1122,6 +1127,8 @@ class Handler(BaseHTTPRequestHandler):
                 seed_listing=seed_listing,
                 attachments=attachments,
                 sources=sources,
+                folder_row=folder_row,
+                folder_meta=folder_meta,
             )
         finally:
             if photo_id:
@@ -1373,6 +1380,8 @@ class Handler(BaseHTTPRequestHandler):
         seed_listing: str = "",
         attachments: list[dict[str, Any]] | None = None,
         sources: list[dict[str, str]] | None = None,
+        folder_row: dict[str, Any] | None = None,
+        folder_meta: dict[str, Any] | None = None,
     ) -> None:
         shown = prompt or ("(receipt photo)" if expenses and photo else prompt)
         saved_attachments = [
@@ -1423,7 +1432,17 @@ class Handler(BaseHTTPRequestHandler):
         logger.add_listener(on_log)
         try:
             try:
-                if skill_id:
+                if skill_id == "planner":
+                    result = planner.run_planner_session(
+                        skills.strip_marks(prompt),
+                        status,
+                        device_id=device_id,
+                        no_model=NO_MODEL,
+                        thread_id=thread_id,
+                        folder_row=folder_row,
+                        folder_meta=folder_meta,
+                    )
+                elif skill_id:
                     result = skills.get(skill_id).run(
                         skills.strip_marks(prompt),
                         status,

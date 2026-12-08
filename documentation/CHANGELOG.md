@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.19] - 2026-12-08
+
+**Planner** skill checkbox (`GET /skills`). Exclusive with Coding / Job / Expenses / Update profile / other skills. A folder is optional: the browser uploads file bytes plus a name for logs, and never asks the host to open a client path. The host stores a durable pack at `runtime/outputs/<device>/planner/<slug>/` with `task.json`, source files, and `plan.md`. The notebook title is the topic plus month-year (current month if the prompt has no date). Planner on with no notebook mints one; a planner notebook selected without the checkbox still runs Planner; later uploads merge into that pack. Factory workers get filename-only `read_file` / `search_dir` and `update_plan` (no `write_doc` / `write_pdf`). `/finalize` or `\finalize` (any case) converts `plan.md` to `plan.pdf` on the host (tables/headers, 2 MB cap). Thin PDF pages run Unlimited-OCR once, then unload, then the GGUF. Clicking an older planner reply selects that notebook.
+
 ## [1.3.18] - 2026-12-08
 
 Patent relevance stays a host skill (`python main.py --skill patent_relevance`, or `POST /turns` with `"skill": "patent_relevance"`). It is no longer a chat checkbox (`GET /skills` omits it). In chat or a CLI prompt, include `/patent-relevance` or `\patent-relevance` (any case) to select it. Coding, Job, Expenses, and Update profile still win over that mark.

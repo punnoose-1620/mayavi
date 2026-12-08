@@ -91,5 +91,6 @@ def load() -> None:
     import skills.career_ops  # noqa: F401
     import skills.humanizer  # noqa: F401
     import skills.patent_relevance  # noqa: F401
+    import skills.planner  # noqa: F401
 
     _LOADED = True

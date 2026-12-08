@@ -167,6 +167,7 @@ def store_files(items: list[tuple[str, bytes]], *, label: str, kind: str = "fold
             "listing": listing,
             "body": body,
             "entries": entries,
+            "root": str(root),
             "truncated": len(kept) >= _MAX_FILES,
         }
     return {

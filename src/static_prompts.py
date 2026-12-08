@@ -28,6 +28,19 @@ TOOL_LOOP = (
     '{"final": "a short user-facing summary"}. Do not use a tool named name.\n'
 )
 
+PLANNER_WORKER = (
+    "You are writing a Markdown plan for the user. Sources live in this notebook's pack.\n"
+    "Call search_dir, then read_file with the filename only. Do not pass directory or file_path. "
+    "Do not use .. or an absolute path. Do not call write_doc or write_pdf.\n"
+    'List: {"tool": "search_dir", "args": {}}\n'
+    'Read: {"tool": "read_file", "args": {"name": "notes.pdf"}}\n'
+    'Save the current plan: {"tool": "update_plan", "args": {"content": "## Goal\\n..."}}\n'
+    "Use H2/H3, lists, tables, numbered steps, and →. No mermaid. No emoji walls. "
+    "Ground every item in pack files or the user brief. If a fact is missing, say so.\n"
+    "Call update_plan with the full Markdown plan, then emit "
+    '{"final": "the same Markdown plan the user should read"}.\n'
+)
+
 NO_TOOLS = 'Prefer a direct reply: {"final": "answer for the user"}. Do not call tools.\n'
 
 NO_SANDBOX_EXECUTE = (
@@ -218,6 +231,8 @@ def _ops_needed(value: str | None) -> bool:
 
 def prefer(run: Run, agent: Agent) -> str:
     need_tools = _ops_needed(run.file_ops) or run.web or run.mail_cal != "off" or run.level == "large"
+    if str(getattr(run, "planner_pack", "") or "") or str(getattr(run, "shape", "") or "") == "planner":
+        return PLANNER_WORKER
     if getattr(run, "job", False) or str(getattr(run, "shape", "") or "") == "job":
         return JOB_WORKER + TOOL_LOOP
     if getattr(run, "update_profile", False) or str(getattr(run, "shape", "") or "") == "profile":

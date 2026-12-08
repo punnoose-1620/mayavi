@@ -134,6 +134,7 @@ class Run:
     memory_pack: str = ""
     job: bool = False
     update_profile: bool = False
+    planner_pack: str = ""
 
 
 _RUNS: dict[str, Run] = {}
