@@ -762,6 +762,12 @@ def _tool_error_text(err: str) -> str:
         return "Web search quota was exceeded. Try again later."
     if err == "empty_query":
         return "Search needed a query."
+    if err == "not_found":
+        return "That filename was not in the pack. Call search_dir and copy an exact name from hits."
+    if err == "ambiguous":
+        return "That name matched more than one pack file. Copy one exact name from the files list."
+    if err == "filename_only":
+        return "read_file needs the pack filename only (the name field from search_dir hits)."
     return f"The last tool failed ({err})."
 
 

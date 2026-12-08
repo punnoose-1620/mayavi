@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.21] - 2026-12-08
+
+**Planner read_file.** Pack reads resolve a unique filename (exact, stem, or distinctive substring) instead of requiring a byte-for-byte `name`. A miss returns `not_found` / `ambiguous` plus the pack `files` list. `notes.pdf` in the worker prompt is no longer the example. Host does not overwrite `plan.md` with `The last tool failed (not_found).`
+
 ## [1.3.20] - 2026-12-08
 
 **Planner web.** Web can stay on with Planner. `search_web` is capped at 15 searches this prompt and logs `type: search` (query plus result URLs) in the pack's `visits.json`. `browse_url` uses one resident Chromium tab and may dive only on URLs from the pack or brief (hop 0 first open, hops 1–10 same-site clicks; reloads and 30x do not spend a hop). Search-result URLs cannot start a Chromium dive. Same-site means hostname equals the seed's registrable domain or ends with `.` plus that domain. Each visit stores url, type, visits, ok, error, and a content hint. Hard fails (captcha, 403, 404) are never reopened; offline/timeout retries do not spend a hop. Follow-up recrawl of a successful browse is 2 hops and 2 retries and does not spend the 15/10 caps. Playwright missing is `chromium_unavailable`. Factory `web_research.gather` is skipped on Planner so the worker owns the 15 searches. Net down turns the Planner checkbox orange; pack and brief still work.

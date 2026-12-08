@@ -28,6 +28,7 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 THIN_PAGE = 40
 _HIDDEN = {TASK_JSON, PLAN_PDF, "visits.json"}
 _NAME = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+_TOOL_STUB = re.compile(r"^the last tool failed\b", re.I)
 _FINALIZE = re.compile(r"[/\\]finalize", re.I)
 _DOC_EXT = {".pdf", ".html", ".htm", ".txt", ".md", ".csv", ".json", ".docx", ".xlsx"}
 _MONTH_YEAR = re.compile(
@@ -267,17 +268,15 @@ def read_named(
     start: int = 1,
     end: int = 1,
 ) -> dict[str, Any]:
-    if directory not in (None, ""):
-        return {"ok": False, "error": "filename_only"}
-    if file_path not in (None, ""):
-        return {"ok": False, "error": "filename_only"}
-    target = _named(pack, name)
-    if target is None:
-        return {"ok": False, "error": "filename_only"}
-    if _hidden(target.name):
-        return {"ok": False, "error": "path_denied"}
-    if not target.is_file():
-        return {"ok": False, "error": "not_found"}
+    asked = _leaf_arg(name) or _leaf_arg(file_path)
+    target, err, files = _resolve_in_pack(pack, asked)
+    if err:
+        payload = {"ok": False, "error": err, "files": files}
+        if asked:
+            payload["asked"] = asked
+        return payload
+    if target is None or _hidden(target.name):
+        return {"ok": False, "error": "path_denied", "files": files}
     extract = _extract_path(pack, target.name)
     try:
         if extract is not None and extract.is_file():
@@ -287,7 +286,7 @@ def read_named(
         else:
             payload = file_tools._read_dispatch(target, start or 1, end or 1)
     except Exception as exc:
-        return {"ok": False, "error": type(exc).__name__}
+        return {"ok": False, "error": type(exc).__name__, "name": target.name}
     payload["ok"] = True
     payload["name"] = target.name
     return payload
@@ -430,7 +429,7 @@ def run_planner_session(
         if not existing.strip() or existing.strip() == f"# {title}":
             if answer:
                 update_plan(pack, answer)
-    elif answer:
+    elif answer and not is_tool_stub(answer):
         update_plan(pack, answer)
     pdfs: list[dict[str, str]] = list(result.get("pdfs") or [])
     if finalize:
@@ -464,11 +463,11 @@ def run_planner_session(
 
 
 def search_dir_tool(pack: Path, **kwargs: Any) -> dict[str, Any]:
-    if kwargs.get("directory") not in (None, ""):
-        return {"ok": False, "error": "filename_only"}
-    if kwargs.get("file_path") not in (None, ""):
-        return {"ok": False, "error": "filename_only"}
     return list_files(pack, name=kwargs.get("name"), type=kwargs.get("type"))
+
+
+def is_tool_stub(text: str) -> bool:
+    return bool(_TOOL_STUB.search((text or "").strip()))
 
 
 def _title_word(word: str) -> str:
@@ -584,22 +583,56 @@ def _unique_name(pack: Path, name: str) -> str:
         n += 1
 
 
-def _named(pack: Path, name: str | None) -> Path | None:
+def _leaf_arg(value: str | None) -> str:
+    raw = str(value or "").strip().strip('"').strip("'")
+    if not raw:
+        return ""
+    parts = raw.replace("\\", "/").split("/")
+    if ".." in parts or raw in {".", ".."}:
+        return ""
+    return parts[-1].strip()
+
+
+def _visible_names(pack: Path) -> list[str]:
+    if not pack.is_dir():
+        return []
+    return [path.name for path in sorted(pack.iterdir()) if path.is_file() and not _hidden(path.name)]
+
+
+def _resolve_in_pack(pack: Path, asked: str) -> tuple[Path | None, str | None, list[str]]:
+    names = _visible_names(pack)
     if not _inside(pack):
-        return None
-    raw = str(name or "").replace("\\", "/").strip()
-    if not raw or "/" in raw or raw in {".", ".."}:
-        return None
-    if Path(raw).is_absolute() or ".." in Path(raw).parts:
-        return None
-    if not _NAME.fullmatch(raw):
-        return None
-    target = (pack / raw).resolve()
-    try:
-        target.relative_to(pack.resolve())
-    except ValueError:
-        return None
-    return target
+        return None, "path_denied", names
+    leaf = str(asked or "").strip()
+    if not leaf:
+        return None, "filename_only", names
+    if leaf in {".", ".."} or "/" in leaf or "\\" in leaf:
+        return None, "filename_only", names
+    if _hidden(leaf):
+        return None, "path_denied", names
+    exact = [name for name in names if name == leaf]
+    if len(exact) == 1:
+        return pack / exact[0], None, names
+    lowered = leaf.casefold()
+    ci = [name for name in names if name.casefold() == lowered]
+    if len(ci) == 1:
+        return pack / ci[0], None, names
+    stem = Path(leaf).stem.casefold()
+    stems = [name for name in names if Path(name).stem.casefold() == stem]
+    if len(stems) == 1:
+        return pack / stems[0], None, names
+    prefs = [name for name in names if name.casefold().startswith(lowered)]
+    if len(prefs) == 1:
+        return pack / prefs[0], None, names
+    if len(stem) >= 6:
+        subs = [name for name in names if stem in name.casefold()]
+        if len(subs) == 1:
+            return pack / subs[0], None, names
+        if len(subs) > 1:
+            return None, "ambiguous", subs
+    if len(prefs) > 1:
+        return None, "ambiguous", prefs
+    return None, "not_found", names
 
 
 def _inside(pack: Path) -> bool:

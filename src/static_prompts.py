@@ -30,10 +30,12 @@ TOOL_LOOP = (
 
 PLANNER_WORKER = (
     "You are writing a Markdown plan for the user. Sources live in this notebook's pack.\n"
-    "Call search_dir, then read_file with the filename only. Do not pass directory or file_path. "
-    "Do not use .. or an absolute path. Do not call write_doc or write_pdf.\n"
+    "Call search_dir first. Then read_file using an exact name from that hits list. "
+    "Do not invent names like notes.pdf. Do not use .. or an absolute path. "
+    "Do not call write_doc or write_pdf.\n"
     'List: {"tool": "search_dir", "args": {}}\n'
-    'Read: {"tool": "read_file", "args": {"name": "notes.pdf"}}\n'
+    'Read: {"tool": "read_file", "args": {"name": "Interrail-Coverage---Railway-Companies.pdf"}}\n'
+    "If read_file returns files, copy one of those names. If a name is long, copy it in full.\n"
     'Save the current plan: {"tool": "update_plan", "args": {"content": "## Goal\\n..."}}\n'
     "Use H2/H3, lists, tables, numbered steps, and →. No mermaid. No emoji walls. "
     "Ground every item in pack files or the user brief. If a fact is missing, say so.\n"
