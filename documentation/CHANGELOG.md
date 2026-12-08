@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.25] - 2026-12-08
+
+**Reply pointer.** Reply no longer pastes the previous message into the prompt. The You card shows a nested sub-card (Model/You, first one or two lines, folder or file, time taken). Click it to jump to that original message. A composer chip shows the pending reply until Send or cancel. Planner Reply also selects that notebook.
+
 ## [1.3.24] - 2026-12-08
 
 **Planner writing.** The worker restates the job in its own words and writes a full plan (findings, recommendation, actions, unknowns) in whatever shape fits — trip, event, project, or decision. A pasted brief or a stub Goal is rejected. Planner loads the heaviest RAM-ok plan GGUF (Gemma 9B / Llama 8B before a 3B backup) and is allowed 2048 tokens per generate.

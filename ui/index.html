@@ -145,6 +145,45 @@
     .card.bot { align-self: flex-start; }
     .card.planner-turn { cursor: pointer; }
     .card.planner-turn:hover { border-color: var(--accent); }
+    .card.flash { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .reply-ref {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      width: 100%;
+      margin: 0 0 8px;
+      padding: 8px 10px;
+      border: 1px solid #3a3a3a;
+      border-radius: 12px;
+      background: #181818;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      appearance: none;
+      -webkit-appearance: none;
+    }
+    .reply-ref:hover { border-color: var(--accent); }
+    .reply-ref .card-title { margin-bottom: 0; }
+    .reply-ref .reply-preview {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .reply-ref .pack-folder { margin-top: 4px; }
+    .reply-ref .elapsed {
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
     .pack-folder {
       display: flex;
       align-items: center;
@@ -220,6 +259,8 @@
     }
     .card.you .card-title { color: #8ab4f8; }
     .card.bot .card-title { color: #81c995; }
+    .card.you .reply-ref .card-title { color: #81c995; }
+    .card.you .reply-ref[data-side="you"] .card-title { color: #8ab4f8; }
     .msg { margin: 0; padding: 0; white-space: pre-wrap; word-break: break-word; }
     .msg.md { white-space: normal; }
     .msg.md p { margin: 0.4em 0; }
@@ -824,7 +865,8 @@
     html.compact .actions a,
     html.compact .artifact-btn,
     html.compact .pack-folder,
-    html.compact .pack-close {
+    html.compact .pack-close,
+    html.compact .reply-ref {
       min-height: 44px;
       touch-action: manipulation;
     }
@@ -923,6 +965,11 @@
       <span>1 image selected</span>
       <button type="button" class="chip-clear" data-clear="photo" aria-label="Clear image"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
+    <div class="attach-chip" id="chip-reply" hidden>
+      <i class="fa-solid fa-reply" aria-hidden="true"></i>
+      <span id="chip-reply-label">Replying</span>
+      <button type="button" class="chip-clear" data-clear="reply" id="chip-reply-clear" aria-label="Cancel reply"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
   </div>
   <div id="composer">
     <div id="prompt-box">
@@ -1017,6 +1064,7 @@
     let folderHandle = null;
     let seedHandle = null;
     const held = { file: null, folder: null, seed: null, photo: null };
+    let pendingReply = null;
 
     function selectedSkill() {
       const row = skillRows.find((item) => item.input.checked);
@@ -1052,7 +1100,7 @@
       host.classList.add("planner-turn");
       host.title = "Continue this plan";
       host.addEventListener("click", (e) => {
-        if (e.target.closest("a, button, .pack-folder, #pack-overlay")) return;
+        if (e.target.closest("a, button, .pack-folder, .reply-ref, #pack-overlay")) return;
         applyPlannerNotebook(turn.thread_id);
       });
     }
@@ -1510,12 +1558,18 @@
       }
       document.getElementById("chip-folder-name").textContent = folderText;
       photoChip.hidden = !held.photo;
-      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden;
+      const replyChip = document.getElementById("chip-reply");
+      if (replyChip) replyChip.hidden = !pendingReply;
+      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden && (!replyChip || replyChip.hidden);
       cameraBtn.hidden = Boolean(held.photo);
       refreshToolsToggle();
     }
 
     async function dropHandle(key) {
+      if (key === "reply") {
+        setPendingReply(null);
+        return;
+      }
       if (key === "photo") {
         held.photo = null;
         if (photoInput) photoInput.value = "";
@@ -1950,10 +2004,12 @@
       if (empty) empty.remove();
     }
 
-    function card(side) {
+    function card(side, turnId) {
       clearEmpty();
       const el = document.createElement("div");
       el.className = "card " + side;
+      const tid = String(turnId || "").trim();
+      if (tid) el.id = (side === "you" ? "you-" : "turn-") + tid;
       const title = document.createElement("div");
       title.className = "card-title";
       title.textContent = side === "you" ? "You" : "Model";
@@ -2087,17 +2143,115 @@
       await dropHandle("photo");
     }
 
-    function paintUser(prompt, attachments) {
+    function replyPreview(text) {
+      const lines = String(text || "")
+        .replace(/\r/g, "")
+        .split("\n")
+        .map((line) => line.replace(/^#{1,6}\s+/, "").replace(/^>\s+/, "").trim())
+        .filter(Boolean);
+      return lines.slice(0, 2).join("\n").slice(0, 280);
+    }
+
+    function replySnapshot(turn, side) {
+      const id = String((turn && (turn.run_id || turn.id)) || "").trim();
+      if (!id) return null;
+      const raw = side === "you" ? (turn.prompt || "") : (turn.answer || turn.text || "");
+      const pack = turn.pack && packFiles(turn.pack).length
+        ? {
+            name: turn.pack.name || "Folder",
+            dir: turn.pack.dir || "",
+            files: packFiles(turn.pack).map((file) => ({ name: file.name, kind: file.kind || "" })),
+          }
+        : null;
+      return {
+        id,
+        side: side === "you" ? "you" : "model",
+        preview: replyPreview(raw),
+        elapsed_s: turnElapsed(turn),
+        attachments: (turn.attachments || []).map((row) => ({
+          kind: row.kind || "folder",
+          name: row.name || "",
+          entries: (row.entries || []).slice(0, 12),
+        })),
+        pack,
+      };
+    }
+
+    function setPendingReply(value) {
+      pendingReply = value && value.id ? value : null;
+      const label = document.getElementById("chip-reply-label");
+      if (label) {
+        if (!pendingReply) label.textContent = "Replying";
+        else {
+          const who = pendingReply.side === "you" ? "You" : "Model";
+          const bit = String(pendingReply.preview || "").split("\n")[0];
+          label.textContent = bit ? ("Replying to " + who + " · " + bit) : ("Replying to " + who);
+        }
+      }
+      refreshAttachStrip();
+    }
+
+    function jumpToTurn(id, side) {
+      const prefix = side === "you" ? "you-" : "turn-";
+      const el = document.getElementById(prefix + id)
+        || document.getElementById("turn-" + id)
+        || document.getElementById("you-" + id);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("flash");
+      window.setTimeout(() => el.classList.remove("flash"), 1600);
+    }
+
+    function addReplyRef(host, reply) {
+      if (!host || !reply || !reply.id) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "reply-ref";
+      btn.dataset.side = reply.side === "you" ? "you" : "model";
+      btn.setAttribute("aria-label", "Jump to original message");
+      const title = document.createElement("div");
+      title.className = "card-title";
+      title.textContent = reply.side === "you" ? "You" : "Model";
+      btn.appendChild(title);
+      if (reply.preview) {
+        const preview = document.createElement("p");
+        preview.className = "reply-preview";
+        preview.textContent = reply.preview;
+        btn.appendChild(preview);
+      }
+      if (reply.pack && packFiles(reply.pack).length) {
+        appendSelection(btn, { kind: "folder", name: reply.pack.name, entries: packFiles(reply.pack) });
+      } else {
+        for (const item of reply.attachments || []) appendSelection(btn, item);
+      }
+      const seconds = reply.elapsed_s;
+      if (seconds != null && seconds !== "" && !Number.isNaN(Number(seconds))) {
+        const time = document.createElement("span");
+        time.className = "elapsed";
+        time.textContent = elapsedWords(Number(seconds));
+        btn.appendChild(time);
+      }
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        jumpToTurn(reply.id, reply.side);
+      });
+      host.appendChild(btn);
+    }
+
+    function paintUser(prompt, attachments, replyTo, turnId) {
       const items = attachments || [];
-      if (!prompt && !items.length) return;
-      const host = card("you");
+      if (!prompt && !items.length && !(replyTo && replyTo.id)) return;
+      const host = card("you", turnId);
+      addReplyRef(host, replyTo);
       for (const item of items) appendSelection(host, item);
       if (prompt) add("msg", prompt, host);
     }
 
     function paintTurn(turn) {
-      paintUser(turn.prompt || "", turn.attachments || []);
-      const host = card("bot");
+      const id = turn.run_id || turn.id || "";
+      paintUser(turn.prompt || "", turn.attachments || [], turn.reply_to, id);
+      const host = card("bot", id);
       wirePlannerCard(host, turn);
       addBot(turn, host);
       addPackFolder(turn, host);
@@ -2258,9 +2412,11 @@
       const row = document.createElement("div");
       row.className = "actions";
       const reply = iconButton("fa-reply", "Reply");
-      reply.addEventListener("click", () => {
-        const quote = String(raw).trim().slice(0, 500);
-        promptEl.value = quote ? "> " + quote + "\n\n" : promptEl.value;
+      reply.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setPendingReply(replySnapshot(turn, "model"));
+        if (isPlannerTurn(turn) && turn.thread_id) applyPlannerNotebook(turn.thread_id);
         promptEl.focus();
       });
       const copy = iconButton("fa-copy", "Copy");
@@ -2462,7 +2618,7 @@
       const last = turns[turns.length - 1];
       if (isPlannerTurn(last) && last.thread_id) await applyPlannerNotebook(last.thread_id);
       if (data.active && (data.active.prompt || (data.active.attachments || []).length)) {
-        paintUser(data.active.prompt || "", data.active.attachments || []);
+        paintUser(data.active.prompt || "", data.active.attachments || [], data.active.reply_to);
         setProgress(data.active.progress || "Working…", {
           started: data.active.started,
           recovered: true,
@@ -2506,11 +2662,14 @@
       let host = null;
       let answered = false;
       let failed = false;
+      const replyTo = pendingReply;
+      setPendingReply(null);
       const undo = (text) => {
         if (answered || failed) return;
         failed = true;
         if (host) host.remove();
         host = null;
+        setPendingReply(replyTo);
         clearProgress();
         try {
           const saved = localStorage.getItem(DRAFT_KEY);
@@ -2575,6 +2734,7 @@
           return;
         }
         host = card("you");
+        addReplyRef(host, replyTo);
         if (photoUpload) appendSelection(host, photoUpload);
         if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
         if (folderUpload && allowChatFolder()) appendSelection(host, folderUpload);
@@ -2605,6 +2765,7 @@
               : null,
             file_id: fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses ? fileUpload.id : "",
             photo_id: loggingExpenses && photoUpload ? photoUpload.id : "",
+            reply_to: replyTo,
           })),
         });
         if (res.status === 409) {
@@ -2665,7 +2826,7 @@
               clearError();
               await clearDraft();
               clearProgress();
-              const bot = card("bot");
+              const bot = card("bot", payload.run_id);
               wirePlannerCard(bot, payload);
               addBot(payload, bot);
               addPackFolder(payload, bot);

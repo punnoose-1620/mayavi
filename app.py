@@ -227,6 +227,81 @@ def _store_turn_pdfs(device_id: str, run_id: str, documents: list[Any]) -> list[
     return out
 
 
+def _reply_to_blob(raw: Any) -> dict[str, Any] | None:
+    """Sanitize a Reply pointer so history can paint a nested card, not a quoted dump."""
+    if not isinstance(raw, dict):
+        return None
+    tid = str(raw.get("id") or raw.get("run_id") or "").strip()
+    if not tid or len(tid) > 80 or not re.fullmatch(r"[A-Za-z0-9._-]+", tid):
+        return None
+    side = str(raw.get("side") or "model").strip().lower()
+    side = "you" if side in {"you", "user"} else "model"
+    preview = str(raw.get("preview") or "").strip()[:400]
+    elapsed_s: int | None = None
+    raw_elapsed = raw.get("elapsed_s")
+    if raw_elapsed is not None and str(raw_elapsed) != "":
+        try:
+            elapsed_s = max(0, int(raw_elapsed))
+        except (TypeError, ValueError):
+            elapsed_s = None
+    attachments: list[dict[str, Any]] = []
+    for row in raw.get("attachments") or []:
+        if not isinstance(row, dict):
+            continue
+        entries: list[dict[str, str]] = []
+        for entry in (row.get("entries") or [])[:12]:
+            if isinstance(entry, dict) and entry.get("name"):
+                entries.append({"name": str(entry.get("name") or "")[:180]})
+            elif isinstance(entry, str) and entry.strip():
+                entries.append({"name": entry.strip()[:180]})
+        attachments.append(
+            {
+                "kind": str(row.get("kind") or "folder")[:16],
+                "name": str(row.get("name") or "")[:120],
+                "entries": entries,
+            }
+        )
+        if len(attachments) >= 4:
+            break
+    pack = None
+    raw_pack = raw.get("pack")
+    if isinstance(raw_pack, dict):
+        files: list[dict[str, str]] = []
+        for entry in (raw_pack.get("files") or [])[:40]:
+            if isinstance(entry, dict) and entry.get("name"):
+                files.append(
+                    {
+                        "name": str(entry.get("name") or "")[:180],
+                        "kind": str(entry.get("kind") or "")[:16],
+                    }
+                )
+        if files:
+            pack = {
+                "name": str(raw_pack.get("name") or "Folder")[:120],
+                "dir": str(raw_pack.get("dir") or "")[:240],
+                "files": files,
+            }
+    return {
+        "id": tid,
+        "side": side,
+        "preview": preview,
+        "elapsed_s": elapsed_s,
+        "attachments": attachments,
+        "pack": pack,
+    }
+
+
+def _reply_work_prompt(prompt: str, reply_to: dict[str, Any] | None) -> str:
+    """Short pointer for the worker. The UI never stores this on the You card."""
+    if not reply_to:
+        return prompt
+    preview = str(reply_to.get("preview") or "").strip()
+    if not preview:
+        return prompt
+    who = "your earlier note" if reply_to.get("side") == "you" else "an earlier model reply"
+    return f"(Replying to {who} that began: {preview})\n\n{prompt}"
+
+
 def decorate_turn(turn: dict[str, Any], device_id: str | None = None) -> dict[str, Any]:
     """Format at display time. Session tape keeps the raw answer."""
     blob = dict(turn)
@@ -436,6 +511,7 @@ def set_active(
     device_id: str,
     started: str,
     attachments: list[dict[str, Any]] | None = None,
+    reply_to: dict[str, Any] | None = None,
 ) -> None:
     global _ACTIVE
     _ACTIVE = {
@@ -445,6 +521,7 @@ def set_active(
         "device": device_id,
         "started": started,
         "attachments": list(attachments or []),
+        "reply_to": reply_to,
     }
     _write_active()
 
@@ -1004,6 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
         folder_id = str((body or {}).get("folder_id") or "").strip()
         file_id = str((body or {}).get("file_id") or "").strip()
         photo_id = str((body or {}).get("photo_id") or "").strip()
+        reply_to = _reply_to_blob((body or {}).get("reply_to"))
         user_agent = str((body or {}).get("user_agent") or "")
         language = str((body or {}).get("language") or "")
         if update_profile and not file_id:
@@ -1129,6 +1207,7 @@ class Handler(BaseHTTPRequestHandler):
                 sources=sources,
                 folder_row=folder_row,
                 folder_meta=folder_meta,
+                reply_to=reply_to,
             )
         finally:
             if photo_id:
@@ -1382,8 +1461,10 @@ class Handler(BaseHTTPRequestHandler):
         sources: list[dict[str, str]] | None = None,
         folder_row: dict[str, Any] | None = None,
         folder_meta: dict[str, Any] | None = None,
+        reply_to: dict[str, Any] | None = None,
     ) -> None:
         shown = prompt or ("(receipt photo)" if expenses and photo else prompt)
+        work_prompt = _reply_work_prompt(prompt, reply_to)
         saved_attachments = [
             {
                 "kind": "image" if row.get("kind") == "image" else ("file" if row.get("kind") == "file" else "folder"),
@@ -1409,6 +1490,7 @@ class Handler(BaseHTTPRequestHandler):
             device_id=device_id,
             started=started.isoformat(),
             attachments=saved_attachments,
+            reply_to=reply_to,
         )
         self._note_device(device_id, user_agent=user_agent, language=language)
         self._emit_progress("Working…", model="")
@@ -1445,14 +1527,14 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 elif skill_id:
                     result = skills.get(skill_id).run(
-                        skills.strip_marks(prompt),
+                        skills.strip_marks(work_prompt),
                         status,
                         device_id=device_id,
                         no_model=NO_MODEL,
                     )
                 elif expenses:
                     result = expense.run_expense(
-                        prompt,
+                        work_prompt,
                         status,
                         device_id=device_id,
                         no_model=NO_MODEL,
@@ -1460,12 +1542,12 @@ class Handler(BaseHTTPRequestHandler):
                         photo_name=photo_name,
                     )
                 elif job:
-                    result = career.run_job(prompt, status, device_id=device_id, no_model=NO_MODEL)
+                    result = career.run_job(work_prompt, status, device_id=device_id, no_model=NO_MODEL)
                 elif update_profile:
-                    result = career.run_update(document_text, prompt, status, device_id=device_id, no_model=NO_MODEL)
+                    result = career.run_update(document_text, work_prompt, status, device_id=device_id, no_model=NO_MODEL)
                 else:
                     result = run_turn(
-                        prompt,
+                        work_prompt,
                         thread_id,
                         coding=coding,
                         git_remote=None if seed_listing else git_remote,
@@ -1491,6 +1573,7 @@ class Handler(BaseHTTPRequestHandler):
                 "started": started.isoformat(),
                 "elapsed_s": max(0, int((finished - started).total_seconds())),
                 "prompt": shown,
+                "reply_to": reply_to,
                 "attachments": saved_attachments,
                 "answer": result.get("answer") or "",
                 "thread_id": result.get("thread_id"),
