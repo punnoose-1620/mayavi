@@ -1357,6 +1357,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(400, "bad_body")
             return
         system, user = parsed
+        model = body.get("model")
+        if model is not None and not isinstance(model, str):
+            self._send_plain(400, "bad_body")
+            return
+        shared_model = body.get("shared-model") is True
         stream = bool(body.get("stream"))
         try:
             temperature = float(body["temperature"]) if "temperature" in body else 0.4
@@ -1377,12 +1382,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(409, "busy")
             return
         try:
-            if not _models_fit():
-                log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
-                self._send_plain(409, "busy")
-                return
             out = models.generate_open(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                model=model or "",
+                shared_model=shared_model,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 agent_name="completions",
@@ -1396,7 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
         if not out.get("ok"):
             err = str(out.get("error") or "generate_failed")
             log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason=err)
-            if err == "ram":
+            if err in {"ram", "ram_dropped", "busy"}:
                 self._send_plain(409, "busy")
                 return
             code = 404 if err == "unknown_model" else 500

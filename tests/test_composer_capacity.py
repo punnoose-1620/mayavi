@@ -1,7 +1,9 @@
-"""Model admission and HTTP behavior of the RAM-aware composer."""
+"""HTTP model admission, quick replies, and completion lifecycle."""
 
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 import json
@@ -155,3 +157,137 @@ def test_photo_upload_rejected_before_accepting_data(server, monkeypatch):
     assert code == 503
     assert json.loads(body) == {"ok": False, "error": "ocr_weights_missing", "run_id": "run_test"}
     assert seen == [("ocr_weights_missing", "upload")] * 2
+
+
+@pytest.fixture
+def completion_models(server, monkeypatch, tmp_path):
+    root = tmp_path / "weights"
+    root.mkdir()
+    files = ("big.gguf", "small.gguf")
+    (root / files[0]).write_bytes(b"b" * 50)
+    (root / files[1]).write_bytes(b"s" * 20)
+    manifest = {
+        "roles": {
+            "worker": {
+                "primary": {"filename": files[0], "repo_id": "test/big", "bytes": 50},
+                "backup": {"filename": files[1], "repo_id": "test/small", "bytes": 20},
+            },
+            "alternate": {"primary": {"filename": files[1], "bytes": 20}},
+        }
+    }
+    monkeypatch.setattr(models.config, "BACKUP_MODELS_DIR", root)
+    monkeypatch.setattr(models, "load_manifest", lambda: manifest)
+    monkeypatch.setattr(models.config, "VERIFY_MODEL_HASH", False)
+    monkeypatch.setattr(models, "_gpu_check", lambda: SimpleNamespace(use_gpu=lambda *_: {}))
+    for key in ("_LLM", "_LOADED_ROLE", "_LOADED_PATH", "_LOADED_ROOT", "_LOADED_N_CTX"):
+        monkeypatch.setattr(models, key, None)
+    ample = 8 * 1024**3
+    state = {"free": ample, "error": False, "loads": [], "closes": [], "calls": []}
+    monkeypatch.setattr(models, "_available_ram", lambda: state["free"])
+
+    class FakeLlama:
+        def __init__(self, *, model_path, n_ctx, **_kw):
+            self.name = Path(model_path).name
+            self.context = ["constructor state"]
+            state["loads"].append((self.name, n_ctx))
+
+        def reset(self):
+            self.context.clear()
+
+        def close(self):
+            state["closes"].append(self.name)
+
+        def create_chat_completion(self, *, messages, **_kw):
+            assert not self.context, "request inherited old inference state"
+            self.context.extend(messages)
+            state["calls"].append((self.name, messages))
+            if state["error"]:
+                raise RuntimeError("test generation failure")
+            return {"choices": [{"message": {"content": f"Answer from {self.name}"}}]}
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", SimpleNamespace(Llama=FakeLlama))
+
+    def call(prompt="test", **body):
+        body.setdefault("max_tokens", 128)
+        body["messages"] = [
+            {"role": "system", "content": "Answer briefly."},
+            {"role": "user", "content": prompt},
+        ]
+        return server("/v1/chat/completions", body, {"Authorization": "Bearer test-token"})
+
+    try:
+        yield call, state, root
+    finally:
+        if models.has_warm_model():
+            models.unloadModel()
+
+
+def test_shared_completions_reuse_exact_backup_with_fresh_context(completion_models, server, monkeypatch):
+    call, state, _root = completion_models
+    flags = {"shared-model": True}
+    assert call("first", model="small.gguf", **flags)[0] == 200
+    assert models._LLM.context == []
+    state["free"] = 1024**3  # Can't load a fresh model, but the warm one still fits.
+    assert json.loads(server("/health")[1])["chat_capacity"] == "warm"
+    monkeypatch.setattr(models, "_NO_SYSTEM_ROLE", True)  # A previous model had a different template.
+    code, body = call("second", model="alternate", stream=True, **flags)
+    assert code == 200 and "Answer from small.gguf" in body and "data: [DONE]" in body
+    assert call("third", **flags)[0] == 200
+    assert state["loads"] == [("small.gguf", 4096)]
+    assert state["closes"] == []
+    assert [turn[-1]["content"] for _, turn in state["calls"]] == ["first", "second", "third"]
+    assert all(turn[0]["role"] == "system" for _, turn in state["calls"])
+    assert models._LLM.context == []
+
+
+def test_auto_selects_largest_and_resizes_context(completion_models):
+    call, state, _root = completion_models
+    flags = {"shared-model": True}
+    assert call(model="test/small", **flags)[0] == 200
+    assert call(**flags)[0] == 200
+    assert call(model="big", max_tokens=5000, **flags)[0] == 200
+    assert state["loads"] == [("small.gguf", 4096), ("big.gguf", 4096), ("big.gguf", 8192)]
+    assert state["closes"] == ["small.gguf", "big.gguf"]
+
+
+@pytest.mark.parametrize("flags", [{}, {"shared-model": False}, {"shared-model": "true"}, {"shared-model": 1}, {"shared-model": None}])
+def test_only_literal_true_retains_completion_model(completion_models, flags):
+    call, state, _root = completion_models
+    assert call(**{"shared-model": True})[0] == 200
+    assert call(**flags)[0] == 200
+    assert state["loads"] == [("big.gguf", 4096)]
+    assert state["closes"] == ["big.gguf"]
+    assert not models.has_warm_model()
+
+
+def test_rejected_model_preserves_warm_slot_and_errors_unload_when_not_shared(completion_models):
+    call, state, root = completion_models
+    assert call(model="small", **{"shared-model": True})[0] == 200
+    assert call(model="unknown.gguf") == (404, "unknown_model")
+    assert call(model=3) == (400, "bad_body")
+    (root / "big.gguf").unlink()
+    assert call(model="big") == (404, "unknown_model")
+    assert state["closes"] == []
+    state["error"] = True
+    assert call(model="small")[0] == 500
+    assert state["closes"] == ["small.gguf"]
+    assert not models.has_warm_model()
+
+
+def test_explicit_cold_model_does_not_fall_back_to_smaller_weights(completion_models, monkeypatch):
+    call, state, _root = completion_models
+    monkeypatch.setattr(models, "_ram_ok", lambda path: path.name == "small.gguf")
+    assert call(model="big") == (409, "busy")
+    assert state["loads"] == []
+    assert call()[0] == 200
+    assert state["loads"] == [("small.gguf", 4096)]
+
+
+def test_requested_model_can_use_ram_freed_by_the_previous_model(completion_models, monkeypatch):
+    call, state, _root = completion_models
+    flags = {"shared-model": True}
+    assert call(model="small", **flags)[0] == 200
+    monkeypatch.setattr(models, "_ram_ok", lambda _path: not models.has_warm_model())
+    assert call(model="big", **flags)[0] == 200
+    assert state["loads"] == [("small.gguf", 4096), ("big.gguf", 4096)]
+    assert state["closes"] == ["small.gguf"]

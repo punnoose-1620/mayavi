@@ -356,10 +356,19 @@ def _snap_ctx(needed: int) -> int:
 
 def loadModel(role: str, n_ctx: int | None = None) -> dict[str, Any]:
     """Load one GGUF with mmap. Not exercised until weights exist on disk."""
+    want_ctx = max(512, min(int(n_ctx or DEFAULT_N_CTX), OPEN_MAX_CTX))
+    return _load_resolved_model(role, resolveModel(role), want_ctx)
+
+
+def _can_reuse(path: Path, n_ctx: int) -> bool:
+    return _LLM is not None and _LOADED_PATH == path and (_LOADED_N_CTX or 0) >= n_ctx
+
+
+def _load_resolved_model(
+    role: str, resolved: dict[str, Any], want_ctx: int, *, reuse_any_role: bool = False
+) -> dict[str, Any]:
     global _LLM, _LOADED_ROLE, _LOADED_PATH, _LOADED_ROOT, _LOADED_N_CTX
     run_id, agent = _ctx()
-    want_ctx = max(512, min(int(n_ctx or DEFAULT_N_CTX), OPEN_MAX_CTX))
-    resolved = resolveModel(role)
     if not resolved.get("ok"):
         return logger.finish(
             event="factory",
@@ -369,13 +378,7 @@ def loadModel(role: str, n_ctx: int | None = None) -> dict[str, Any]:
             result={"ok": False, "error": resolved.get("error", "resolve_failed"), "role": role},
         )
     path = Path(resolved["path"])
-    if (
-        _LLM is not None
-        and _LOADED_ROLE == role
-        and _LOADED_PATH == path
-        and _LOADED_N_CTX is not None
-        and _LOADED_N_CTX >= want_ctx
-    ):
+    if _can_reuse(path, want_ctx) and (reuse_any_role or _LOADED_ROLE == role):
         return logger.finish(
             event="factory",
             tool="loadModel",
@@ -383,7 +386,7 @@ def loadModel(role: str, n_ctx: int | None = None) -> dict[str, Any]:
             agent_name=agent,
             result={
                 "ok": True,
-                "role": role,
+                "role": _LOADED_ROLE,
                 "root": _LOADED_ROOT,
                 "path": str(path),
                 "n_ctx": _LOADED_N_CTX,
@@ -698,7 +701,16 @@ def embed(texts: list[str]) -> dict[str, Any]:
         _INFER_LOCK.release()
 
 
-def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]] | None = None, agent_name: str | None = None, *, quick: bool = False, **kwargs: Any) -> dict[str, Any]:
+def generate(
+    role: str,
+    prompt: str | None = None,
+    messages: list[dict[str, str]] | None = None,
+    agent_name: str | None = None,
+    *,
+    quick: bool = False,
+    fresh_context: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any]:
     run_id, agent = _ctx()
     if agent_name:
         agent = agent_name
@@ -718,10 +730,11 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
             agent_name=agent,
             result={"ok": False, "error": "busy", "role": role},
         )
+    isolated = quick or fresh_context
     try:
         if messages is None:
             messages = [{"role": "user", "content": prompt or ""}]
-        payload = _fold_system_messages(messages) if _NO_SYSTEM_ROLE else list(messages)
+        payload = _fold_system_messages(messages) if _NO_SYSTEM_ROLE and not fresh_context else list(messages)
         if _available_ram() < GENERATE_MIN_AVAILABLE:
             if not quick:
                 unloadModel()
@@ -732,7 +745,7 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
                 agent_name=agent,
                 result={"ok": False, "error": "ram_dropped", "role": role},
             )
-        if quick:
+        if isolated:
             _LLM.reset()
         try:
             out = _LLM.create_chat_completion(
@@ -743,7 +756,10 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
         except Exception as exc:
             if "system role not supported" not in str(exc).lower():
                 raise
-            globals()["_NO_SYSTEM_ROLE"] = True
+            if not fresh_context:
+                globals()["_NO_SYSTEM_ROLE"] = True
+            if isolated:
+                _LLM.reset()
             payload = _fold_system_messages(messages)
             out = _LLM.create_chat_completion(
                 messages=payload,
@@ -769,7 +785,7 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
         )
     finally:
         try:
-            if quick and _LLM is not None:
+            if isolated and _LLM is not None:
                 _LLM.reset()
         finally:
             _INFER_LOCK.release()
@@ -794,17 +810,61 @@ def generate_quick(prompt: str) -> dict[str, Any]:
     return generate(role, messages=messages, agent_name="quick_reply", max_tokens=limit, quick=True)
 
 
+def _completion_model(requested: str, n_ctx: int) -> dict[str, Any]:
+    """Select an installed file, not just its role (a role can have several GGUFs)."""
+    key = requested.casefold()
+    installed = []
+    for role, spec in (load_manifest().get("roles") or {}).items():
+        for item in _candidates(role, spec):
+            path = item["path"]
+            names = (role, item["filename"], Path(item["filename"]).stem, item["repo_id"])
+            if key and not any(key == name.casefold() for name in names):
+                continue
+            try:
+                if path.is_file():
+                    installed.append((path.stat().st_size, item))
+            except OSError:
+                continue
+    installed.sort(key=lambda row: (row[0], _can_reuse(row[1]["path"], n_ctx)), reverse=True)
+
+    ram_blocked = False
+    error = "unknown_model" if key else "ram"
+    for size, item in installed:
+        path = item["path"]
+        if not size or (item["bytes"] and item["bytes"] != size):
+            error = "size_mismatch"
+            continue
+        if _can_reuse(path, n_ctx):
+            return {**item, "ok": True}
+        try:
+            if not _ram_ok(path):
+                if path == _LOADED_PATH:
+                    # The resident file was selected but needs a bigger context.
+                    return {"ok": False, "error": "ram"}
+                ram_blocked = True
+                continue
+            digest = _sha256(path) if config.VERIFY_MODEL_HASH else item["sha256"]
+        except OSError:
+            continue
+        if item["sha256"] and digest != item["sha256"]:
+            error = "hash_mismatch"
+            continue
+        if not item["bytes"] or config.VERIFY_MODEL_HASH:
+            _pin_file(item["role"], item["filename"], digest, size)
+        return {**item, "ok": True}
+    return {"ok": False, "error": "ram" if ram_blocked else error}
+
+
 def generate_open(
     messages: list[dict[str, str]],
     *,
+    model: str = "",
+    shared_model: bool = False,
     temperature: float = 0.4,
     max_tokens: int = 16384,
     agent_name: str = "completions",
 ) -> dict[str, Any]:
-    """One-shot chat completion. Leaves the GGUF loaded. Does not truncate messages."""
-    role = pick_largest_role()
-    if not role:
-        return {"ok": False, "error": "ram", "role": ""}
+    """One-shot chat completion; only an explicit opt-in retains the GGUF."""
     try:
         requested = int(max_tokens)
     except (TypeError, ValueError):
@@ -813,12 +873,17 @@ def generate_open(
         requested = 16384
     prompt_tokens = sum(_estimate_tokens(str(item.get("content") or "")) for item in messages) + 32
     n_ctx = _snap_ctx(prompt_tokens + requested + 64)
-    loaded = loadModel(role, n_ctx=n_ctx)
+    selected = _completion_model(model.strip(), n_ctx)
+    if not selected.get("ok") and selected.get("error") == "ram" and _LLM is not None:
+        # A requested model (or larger context) may fit after releasing the old one.
+        unloadModel()
+        selected = _completion_model(model.strip(), n_ctx)
+    if not selected.get("ok"):
+        return selected
+    loaded = _load_resolved_model(selected["role"], selected, n_ctx, reuse_any_role=True)
     if not loaded.get("ok"):
-        err = str(loaded.get("error") or "unknown_model")
-        if err in {"not_found", "resolve_failed"}:
-            err = "unknown_model"
-        return {"ok": False, "error": err, "role": role}
+        return loaded
+    role = loaded["role"]
     ctx = int(loaded.get("n_ctx") or n_ctx)
     room = max(1, ctx - prompt_tokens - 64)
     limit = min(requested, room)
@@ -827,13 +892,18 @@ def generate_open(
     except (TypeError, ValueError):
         temp = 0.4
     temp = max(0.0, min(temp, 2.0))
-    return generate(
-        role,
-        messages=messages,
-        agent_name=agent_name,
-        temperature=temp,
-        max_tokens=limit,
-    )
+    try:
+        return generate(
+            role,
+            messages=messages,
+            agent_name=agent_name,
+            temperature=temp,
+            max_tokens=limit,
+            fresh_context=True,
+        )
+    finally:
+        if shared_model is not True and _LLM is not None:
+            unloadModel()
 
 
 def _fold_system_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:

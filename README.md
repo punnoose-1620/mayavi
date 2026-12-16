@@ -197,9 +197,10 @@ How it works today:
 1. The process binds `0.0.0.0` (LAN). There is no 127-only check on this path.
 2. Auth is `MAYAVI_COMPLETIONS_TOKEN` in `.env` on the machine that runs `app.py`, and the same value in the client. Never commit the value (`.env` is gitignored; `.env.example` has an empty name). Send `Authorization: Bearer <token>` or JSON `token`. Unset token → 503. Bad token → 401.
 3. Peer IP and User-Agent are appended to `runtime/state/completions.jsonl`. The secret is never logged.
-4. Incoming `model` is ignored. Mayavi picks the **largest on-disk GGUF that still fits** free RAM (`file × 1.2 + 2 GB`).
-5. This door has its **own** busy lock. The HTML chat (`POST /turns`) and `POST /agent-turns` use a different lock. If no GGUF passes the RAM gate, those chat doors return 409 `busy` instead of starting a load that cannot succeed.
-6. `max_tokens` is the generation cap (context grows with it, up to 32k). `stream: true` is SSE; `stream: false` is JSON. Failures are non-200 plain text.
+4. `model` optionally selects an installed GGUF by filename (see `GET /models`), filename without `.gguf`, manifest role, or Hugging Face repository ID. An unknown or uninstalled selection returns 404; Mayavi never substitutes another model for an exact filename. Omit `model` to use the **largest installed GGUF that fits available RAM** (`file × 1.2 + 2 GB` for a cold load). A compatible model already loaded doesn't need to pass the cold-load RAM check again.
+5. Only `"shared-model": true` keeps the selected model loaded for the next call. Missing, `false`, or any non-boolean value unloads the model used by the call, including after a generation error. A matching model with enough context is reused; a different model or a larger context replaces it. Every call starts with fresh context.
+6. API completions, normal chat, and quick replies share one model slot. An API request can wait for an in-progress quick reply; otherwise an active model task or insufficient RAM returns 409 `busy`. A warm model can still be replaced by normal chat.
+7. `max_tokens` is the generation cap (context grows with it, up to 32k). `stream: true` is SSE; `stream: false` is JSON. Failures are non-200 plain text.
 
 A local 8B/9B with a 32k window is a short prompt, not a full Cursor repo. When you wire the client later, send a distilled question, not the whole workspace.
 
