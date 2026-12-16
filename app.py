@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -31,6 +32,9 @@ import career
 import career_search
 import config
 import expense
+import expense_receipts
+import expense_uploads
+import expense_views
 import skills
 import executor
 import formatter
@@ -39,6 +43,7 @@ import logger
 import main
 import models
 import persist
+import persist_expenses
 import planner
 import profile
 import respond_or_route
@@ -82,6 +87,8 @@ class _ModelTask:
 
 _MODEL_TASK = _ModelTask()
 _CAREER = career_search.CareerSearch(_MODEL_TASK, no_model=lambda: NO_MODEL)
+_RECEIPTS = expense_receipts.ReceiptQueue(_MODEL_TASK, lambda: config.DATA_DIR / "expenses-uploads",
+                                         no_model=lambda: NO_MODEL)
 _SESSION_LOCK = threading.Lock()
 _RESTART = False
 LOG_TYPES = ("audit", "chat", "process")
@@ -1084,6 +1091,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/career/api/"):
             self._career_request(path.removeprefix("/career/api/"), qs)
             return
+        if path == "/expenses":
+            self._send_ui(UI_FILE.with_name("expenses.html"))
+            return
+        if path.startswith("/expenses/api/"):
+            self._expense_request(path.removeprefix("/expenses/api/"), qs)
+            return
         if path == "/read-profile":
             found = self._resolve_tenant(qs)
             if found is None:
@@ -1138,6 +1151,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/career/api/"):
             self._career_request(path.removeprefix("/career/api/"), {}, write=True)
+            return
+        if path.startswith("/expenses/api/"):
+            self._expense_request(path.removeprefix("/expenses/api/"), {}, write=True)
             return
         if path == "/profile":
             self._save_profile()
@@ -2217,6 +2233,125 @@ class Handler(BaseHTTPRequestHandler):
         except PyMongoError:
             self._send_json(503, {"ok": False, "error": "career_database_unavailable"}, no_store=True)
 
+    def _expense_request(self, action, qs, *, write=False) -> None:
+        from pymongo.errors import PyMongoError
+
+        def send(code, **data):
+            try:
+                self._send_json(code, data, no_store=True)
+            except ConnectionError:
+                pass  # The browser can cancel when switching expense filters.
+
+        if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+            return send(403, error="Open Expenses directly in Mayavi.")
+        if write and action not in {"receipts", "record", "retry"}:
+            return send(404, error="Not found.")
+        found = self._resolve_tenant(mint=not write and action == "ledger")
+        if not found:
+            return send(400, error="Open the Expenses page before making this request.")
+        folder = config.DATA_DIR / "expenses-uploads"
+        if write:
+            try:
+                size = int(self.headers.get("Content-Length", ""))
+                if size < 0 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError
+            except ValueError:
+                return send(400, error="Missing or invalid request body.")
+            if action == "receipts":
+                original = self.headers.get("X-Receipt-Name")
+                if not original:
+                    return send(400, error="Attach a file first.")
+                note = unquote(self.headers.get("X-Receipt-Note", "")).strip()
+                if len(note) > 2000:
+                    return send(400, error="Expense notes can be up to 2,000 characters.")
+                try:
+                    name = _RECEIPTS.upload(self.rfile, size, unquote(original), found.id, note)
+                except EOFError:
+                    return send(400, error="The upload was interrupted.")
+                except OSError:
+                    return send(500, error="Could not save the receipt on the server.")
+                return send(201, name=name, message="Original saved. Mayavi will read it when the model is free.")
+            if (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() != "application/json":
+                return send(415, error="Expected JSON.")
+            try:
+                if not 0 < size <= 16384:
+                    raise ValueError
+                body = json.loads(self.rfile.read(size))
+                field = body.get("receipt" if action == "retry" else "note", "")
+                if not isinstance(field, str) or not field.strip() or len(field) > 2000:
+                    raise ValueError
+            except (ValueError, AttributeError):
+                return send(400, error="Invalid expense note or receipt.")
+            if action == "retry":
+                try:
+                    status = _RECEIPTS.retry(field, found.id)
+                except OSError:
+                    return send(500, error="Could not queue the saved receipt.")
+                if status is None:
+                    return send(404, error="Receipt not found.")
+                return send(200 if status == "recorded" else 202, status=status)
+            if not _MODEL_TASK.acquire("expense"):
+                return send(409, error="The local model is busy. Try again when it finishes.")
+            try:
+                persist.ensure_connected()
+                out = expense.run_expense(field.strip(), lambda _: None, device_id=found.id, no_model=NO_MODEL)
+                if not out.get("recorded"):
+                    return send(422, error=out.get("answer") or "No expense was recorded.")
+                return send(200, recorded=True, message=out["answer"])
+            except PyMongoError:
+                return send(503, error="Could not check the expense ledger. Try again later.")
+            finally:
+                _MODEL_TASK.release()
+        if action.startswith("receipts/"):
+            name = action.removeprefix("receipts/")
+            path = expense_uploads.receipt_file(folder, name)
+            try:
+                source = path.open("rb") if path else None
+            except OSError:
+                source = None
+            if source is None:
+                return send(404, error="Receipt not found.")
+            with source:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(source, self.wfile, expense_uploads.CHUNK_SIZE)
+                except ConnectionError:
+                    pass
+            return
+        if action not in {"ledger", "stats"}:
+            return send(404, error="Not found.")
+        view = (qs.get("view") or ["all"])[0]
+        if action == "stats":
+            if view not in expense_views.SPENDING_VIEWS:
+                return send(400, error="Unknown spending view.")
+            records, complete = persist_expenses.ledger_snapshot(expense_views.SUMMARY_FIELDS)
+            rows = expense_views.ledger_rows(records, details=False)
+            return send(200, stats=expense_views.json_amounts(expense_views.statistics(rows, view)), complete=complete)
+        try:
+            number = max(1, int((qs.get("page") or ["1"])[0]))
+        except ValueError:
+            return send(400, error="Invalid page number.")
+        if view == "added":
+            try:
+                rows = expense_uploads.stored_uploads(folder)
+            except OSError:
+                return send(500, error="Could not read receipt upload history.")
+            complete = True
+        elif view in expense_views.SPENDING_VIEWS:
+            records, complete = persist_expenses.ledger_snapshot()
+            rows = expense_views.ledger_rows(records)
+            if view != "all":
+                rows = expense_views.periods(rows, annual=view == "annual")
+        else:
+            return send(400, error="Unknown expense view.")
+        return send(200, complete=complete, **expense_views.json_amounts(expense_views.page(rows, number)))
+
     def _send_index(self) -> None:
         self._send_ui(UI_FILE)
 
@@ -2345,6 +2480,7 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
     logger.add_listener(persist.write_audit)
     flags = health.start()
     _CAREER.start()
+    _RECEIPTS.start()
     print(f"mongo: {'on' if flags.get('mongo') else 'off'}" + ("" if flags.get("mongo") else f" ({flags.get('mongo_reason') or 'unavailable'})"), flush=True)
     print(f"net: {'on' if flags.get('net') else 'off'}", flush=True)
     try:
@@ -2367,6 +2503,7 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
     finally:
         httpd.server_close()
         _CAREER.stop()
+        _RECEIPTS.stop()
         # A Git-triggered exec does not run atexit handlers.
         respond_or_route.RESIDENT.release()
     if _RESTART:

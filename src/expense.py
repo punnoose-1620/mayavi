@@ -16,6 +16,7 @@ import subprocess
 import time
 from functools import lru_cache
 from importlib.util import find_spec
+from pathlib import Path
 from typing import Any, Callable
 
 import bill_image
@@ -157,8 +158,9 @@ def run_expense(
     *,
     device_id: str,
     no_model: bool = False,
-    photo: bytes | None = None,
+    photo: bytes | Path | None = None,
     photo_name: str = "",
+    receipt_file: str = "",
     complete: Callable[..., str] | None = None,
     ocr: Callable[..., list[str]] | None = None,
     ocr_text: str | None = None,
@@ -180,13 +182,13 @@ def run_expense(
     except Exception as exc:
         return result("expenses", f"The local model did not load ({exc}).", ok=False)
     try:
-        return _run(fn, note, ocr_body, status, device_id=device_id, photo=bool(photo))
+        return _run(fn, note, ocr_body, status, device_id=device_id, photo=bool(photo), receipt_file=receipt_file)
     finally:
         session.close()
 
 
 def _ocr_lines(
-    photo: bytes | None,
+    photo: bytes | Path | None,
     status,
     *,
     ocr: Callable[..., list[str]] | None,
@@ -232,7 +234,7 @@ def _ocr_lines(
             unlimited_ocr.unload()
 
 
-def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: bool) -> dict:
+def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: bool, receipt_file: str = "") -> dict:
     status("Extracting the bill")
     lent_rows = _open_loans()
     parsed = _extract(complete, note, ocr_body, lent_rows)
@@ -240,10 +242,11 @@ def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: b
         return result("expenses", "The model did not return bill fields as JSON. Nothing was saved.", ok=True)
     intent = str(parsed.get("intent") or "expense").strip().lower()
     if intent == "return":
-        return _return_loan(complete, parsed, note, ocr_body, status, device_id=device_id, photo=photo)
+        return _return_loan(complete, parsed, note, ocr_body, status, device_id=device_id, photo=photo,
+                            receipt_file=receipt_file)
     fields = parsed
     save = expenses.addLentEntry if intent == "lent" else expenses.addExpense
-    out = save(device_id, fields, ocr_text=ocr_body)
+    out = save(device_id, fields, ocr_text=ocr_body, receipt_file=receipt_file)
     if out.get("error") == "bad_totals":
         status("Checking the totals")
         parsed = _extract(
@@ -263,7 +266,7 @@ def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: b
             )
         intent = str(parsed.get("intent") or intent).strip().lower()
         save = expenses.addLentEntry if intent == "lent" else expenses.addExpense
-        out = save(device_id, parsed, ocr_text=ocr_body)
+        out = save(device_id, parsed, ocr_text=ocr_body, receipt_file=receipt_file)
     if not out.get("ok"):
         return result("expenses", _save_error(out), ok=True, notices=[str(out.get("error") or "expense")])
     row = out.get("expense") or {}
@@ -274,10 +277,11 @@ def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: b
         f"{row.get('category') or ''} · {row.get('city') or ''}. "
         f"Receipt {row.get('receipt_id')}.{queued}"
     ).strip()
-    return result("expenses", answer, ok=True)
+    return {**result("expenses", answer, ok=True), "recorded": True}
 
 
-def _return_loan(complete, parsed: dict, note: str, ocr_body: str, status, *, device_id: str, photo: bool) -> dict:
+def _return_loan(complete, parsed: dict, note: str, ocr_body: str, status, *, device_id: str, photo: bool,
+                 receipt_file: str = "") -> dict:
     match_id = str(parsed.get("match_receipt_id") or "").strip()
     open_ids = {str(row.get("receipt_id") or row.get("id") or "") for row in _open_loans()}
     if match_id not in open_ids:
@@ -291,7 +295,13 @@ def _return_loan(complete, parsed: dict, note: str, ocr_body: str, status, *, de
         status("Saving the repayment slip")
         slip = dict(parsed)
         slip["intent"] = "expense"
-        out = expenses.addExpense(device_id, slip, ocr_text=ocr_body)
+        def save_slip(fields):
+            return expenses.addExpense(
+                device_id, fields, ocr_text=ocr_body, receipt_file=receipt_file, repayment_for=match_id,
+                repayment_on=expenses.purchase_utc(fields.get("returned_on") or fields.get("purchase_time")),
+            )
+
+        out = save_slip(slip)
         if out.get("error") == "bad_totals":
             parsed = _extract(
                 complete,
@@ -301,7 +311,7 @@ def _return_loan(complete, parsed: dict, note: str, ocr_body: str, status, *, de
                 mismatch=str(out.get("detail") or "totals"),
                 previous=parsed,
             ) or parsed
-            out = expenses.addExpense(device_id, parsed, ocr_text=ocr_body)
+            out = save_slip(parsed)
         if not out.get("ok"):
             return result("expenses", _save_error(out), ok=True, notices=[str(out.get("error") or "expense")])
         slip_id = str(out.get("id") or "")
@@ -315,7 +325,7 @@ def _return_loan(complete, parsed: dict, note: str, ocr_body: str, status, *, de
     if not updated.get("ok"):
         return result("expenses", _save_error(updated), ok=True)
     extra = f" Repayment slip {slip_id}." if slip_id else " No repayment photo, so return_transaction_id is empty."
-    return result("expenses", f"Marked loan {match_id} as returned.{extra}", ok=True)
+    return {**result("expenses", f"Marked loan {match_id} as returned.{extra}", ok=True), "recorded": True}
 
 
 def _extract(

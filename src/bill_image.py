@@ -15,7 +15,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 _HEIF_TRIED = False
 
 
-def prepare(blob: bytes) -> Path:
+def prepare(blob: bytes | Path) -> Path:
     """Write a B&W PNG the OCR model can read. Caller must cleanup()."""
     if not blob:
         raise ValueError("unsupported_image")
@@ -42,12 +42,12 @@ def cleanup(path: Path | None) -> None:
         return
 
 
-def decode_image(blob: bytes) -> Image.Image:
+def decode_image(blob: bytes | Path) -> Image.Image:
     _register_heif()
     try:
-        image = Image.open(io.BytesIO(blob))
-        image.load()
-        return ImageOps.exif_transpose(image).convert("RGB")
+        with Image.open(blob if isinstance(blob, Path) else io.BytesIO(blob)) as image:
+            image.load()
+            return ImageOps.exif_transpose(image).convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError):
         pass
     decoded = _cv_decode(blob)
@@ -76,13 +76,13 @@ def _register_heif() -> None:
         return
 
 
-def _cv_decode(blob: bytes) -> Image.Image | None:
+def _cv_decode(blob: bytes | Path) -> Image.Image | None:
     try:
         import cv2
         import numpy as np
     except ImportError:
         return None
-    arr = np.frombuffer(blob, dtype=np.uint8)
+    arr = np.fromfile(blob, dtype=np.uint8) if isinstance(blob, Path) else np.frombuffer(blob, dtype=np.uint8)
     bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if bgr is None:
         return None

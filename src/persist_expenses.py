@@ -16,6 +16,7 @@ import database
 import persist
 import persist_queue
 import server_id
+from pymongo.errors import PyMongoError
 
 SLACK = Decimal("0.05")
 MIN_TOTAL = Decimal("0.5")
@@ -79,6 +80,9 @@ def addExpense(
     *,
     lent: bool = False,
     ocr_text: str = "",
+    receipt_file: str = "",
+    repayment_for: str = "",
+    repayment_on: datetime | None = None,
 ) -> dict[str, Any]:
     did = str(device_id or "").strip()
     if not did:
@@ -148,6 +152,10 @@ def addExpense(
         "lent_returned_date": None,
         "return_transaction_id": None,
     }
+    if receipt_file:
+        row["receipt_file"] = receipt_file
+        if repayment_for:
+            row.update(repayment_for=repayment_for, repayment_on=repayment_on or when)
     handle = persist.db_handle()
     if handle is not None:
         made = database.createEntry(handle, database.EXPENSE_COLLECTION_NAME, dict(row))
@@ -166,10 +174,10 @@ def addExpense(
     return {"ok": True, "id": rid, "queued": True, "expense": _public(row)}
 
 
-def addLentEntry(device_id: str, fields: dict[str, Any], *, ocr_text: str = "") -> dict[str, Any]:
+def addLentEntry(device_id: str, fields: dict[str, Any], *, ocr_text: str = "", receipt_file: str = "") -> dict[str, Any]:
     blob = dict(fields) if isinstance(fields, dict) else {}
     blob["category"] = "Lent"
-    return addExpense(device_id, blob, lent=True, ocr_text=ocr_text)
+    return addExpense(device_id, blob, lent=True, ocr_text=ocr_text, receipt_file=receipt_file)
 
 
 def updateLentEntry(
@@ -202,6 +210,52 @@ def updateLentEntry(
     queued.update(patch)
     persist_queue.put(database.EXPENSE_COLLECTION_NAME, rid, queued)
     return {"ok": True, "id": rid, "queued": True}
+
+
+def ledger_snapshot(projection: dict | None = None) -> tuple[list[dict], bool]:
+    """Keep ledger scope consistent with existing expense reads, including pending writes."""
+    sid = server_id.current()
+    # Snapshot pending writes first: a simultaneous flush can remove one only
+    # after saving it to Mongo, so it remains visible throughout the handoff.
+    pending = {key: row for key, row in persist_queue.items(database.EXPENSE_COLLECTION_NAME)
+               if row.get("server_id") == sid}
+    handle = persist.db_handle()
+    if handle is None:
+        return list(pending.values()), False
+    coll = handle["db"][database.EXPENSE_COLLECTION_NAME]
+    try:
+        rows = {str(row["_id"]): row for row in coll.find({"server_id": sid}, projection)}
+    except PyMongoError:
+        return list(pending.values()), False
+    rows.update(pending)
+    return list(rows.values()), True
+
+
+def receipt_file_entry(name: str) -> dict | None:
+    sid = server_id.current()
+    for _, row in persist_queue.items(database.EXPENSE_COLLECTION_NAME):
+        if row.get("server_id") == sid and row.get("receipt_file") == name:
+            return row
+    handle = persist.db_handle()
+    if handle is not None:
+        return handle["db"][database.EXPENSE_COLLECTION_NAME].find_one(
+            {"server_id": sid, "receipt_file": name}, {"_id": 1, "repayment_for": 1, "repayment_on": 1})
+    return None
+
+
+def resume_receipt_return(slip: dict, device_id: str) -> dict:
+    """Finish a queued repayment if the slip was saved before loan closure."""
+    loan = str(slip.get("repayment_for") or "")
+    if not loan:
+        return {"ok": True}
+    slip_id = str(slip["_id"])
+    row = _load(loan)
+    if row and row.get("server_id") == server_id.current() and row.get("lent_returned_date"):
+        if row.get("return_transaction_id") == slip_id:
+            return {"ok": True}
+        return {"ok": False, "error": "loan_already_returned"}
+    return updateLentEntry(loan, returned_on=slip.get("repayment_on"), return_transaction_id=slip_id,
+                           device_id=device_id)
 
 
 def getExpensesFromTo(start: Any, end: Any) -> dict[str, Any]:

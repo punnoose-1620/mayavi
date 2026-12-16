@@ -5,25 +5,22 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
+import sys
 from collections import defaultdict
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import median
-from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qs, unquote, urlsplit
-from uuid import uuid4
 
 
 PAGE_SIZE = 25
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from expense_uploads import CHUNK_SIZE, RECEIPTS, RECEIPT_NAME, receipt_file, store_upload, stored_uploads
+
 UI = ROOT / "ui" / "expenses.html"
-UPLOADS = ROOT / "runtime" / "state" / "expenses-uploads"
-CHUNK_SIZE = 64 * 1024
-RECEIPTS = "/expenses/api/receipts"
-RECEIPT_NAME = re.compile(r"receipt-(\d{8}T\d{12}Z)-[a-f0-9]{32}(?:\.[a-z0-9]{1,16})?")
+UPLOADS = ROOT / "runtime" / "state" / "expenses-preview-uploads"
 SHOPS = (
     ("Lindholm Market", "Groceries", 46850, ("Coffee", "Weekly groceries")),
     ("City Transit", "Transport", 79000, ("Monthly travel pass",)),
@@ -109,46 +106,6 @@ def statistics(ledger, view):
             for currency, values in sorted(currencies.items(), key=lambda entry: (-len(entry[1]), entry[0]))]
 
 
-def store_upload(folder, source, length, original_name):
-    """Keep the original bytes and publish only after the whole upload arrives."""
-    stamp = datetime.now(timezone.utc)
-    suffix = Path(original_name.replace("\\", "/").rsplit("/", 1)[-1]).suffix.lower()
-    if not re.fullmatch(r"\.[a-z0-9]{1,16}", suffix):
-        suffix = ""
-    name = f"receipt-{stamp:%Y%m%dT%H%M%S%fZ}-{uuid4().hex}{suffix}"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temp = None
-    try:
-        with NamedTemporaryFile(dir=folder, prefix=".incoming-", delete=False) as output:
-            temp = Path(output.name)
-            while length:
-                block = source.read(min(length, CHUNK_SIZE))
-                if not block:
-                    raise EOFError("The upload was interrupted.")
-                output.write(block)
-                length -= len(block)
-        temp.replace(folder / name)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
-    return name
-
-
-def stored_uploads(folder):
-    if not folder.is_dir():
-        return []
-    rows = []
-    for file in sorted(folder.iterdir(), reverse=True):
-        match = RECEIPT_NAME.fullmatch(file.name)
-        if match and not file.is_symlink() and file.is_file():
-            try:
-                timestamp = datetime.strptime(match[1], "%Y%m%dT%H%M%S%fZ").replace(tzinfo=timezone.utc)
-            except ValueError:
-                continue
-            rows.append({"name": file.name, "addedAt": timestamp.isoformat(), "download": f"{RECEIPTS}/{file.name}"})
-    return rows
-
-
 def make_server(port, uploads_dir=UPLOADS):
     expenses = sample_expenses()
     demo_uploads = [
@@ -196,8 +153,8 @@ def make_server(port, uploads_dir=UPLOADS):
                             "start": start + 1 if start < end else 0, "end": end, "hasNext": end < len(rows)})
 
         def download(self, name):
-            file = uploads_dir / name
-            if not RECEIPT_NAME.fullmatch(name) or file.is_symlink() or not file.is_file():
+            file = receipt_file(uploads_dir, name)
+            if file is None:
                 return self.send(404, {"error": "Not found."})
             try:
                 source = file.open("rb")

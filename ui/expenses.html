@@ -185,6 +185,7 @@
     <button type="button" data-view="annual" aria-pressed="false">Annual Expenses</button>
   </nav>
   <p id="loading" class="muted" role="status" hidden>Loading…</p>
+  <p id="partial" class="muted" role="status" hidden>MongoDB is unavailable. Showing only entries queued on this server; totals are incomplete.</p>
   <p id="error" class="error" role="alert"></p>
   <button id="retry" type="button" hidden>Try again</button>
   <section id="overview" class="panel" aria-labelledby="overview-heading" hidden>
@@ -222,15 +223,30 @@
   const headings = {added:"Upload history", all:"Expense ledger", monthly:"Monthly totals", annual:"Annual totals"};
   const date = new Intl.DateTimeFormat(undefined, {day:"numeric", month:"short", year:"numeric"});
   const clock = new Intl.DateTimeFormat(undefined, {hour:"numeric", minute:"2-digit"});
+  const serverDate = new Intl.DateTimeFormat(undefined, {day:"numeric", month:"short", year:"numeric", timeZone:"UTC"});
+  const serverClock = new Intl.DateTimeFormat(undefined, {hour:"numeric", minute:"2-digit", timeZone:"UTC"});
   const month = new Intl.DateTimeFormat(undefined, {month:"long", year:"numeric", timeZone:"UTC"});
   const fmtMoney = new Map();
   const fmtPct = new Intl.NumberFormat(undefined, {style:"percent", maximumFractionDigits:1});
-  let view = "all", page = 1, generation = 0, pending, file = null, sending = false, report = [], currency = "";
+  let view = "all", page = 1, generation = 0, pending, file = null, sending = false;
+  let poll, lastAdded = "", watching = false;
+  let report = [], currency = "", previewMode = null;
 
   function money(amount, code) {
-    if (!fmtMoney.has(code)) fmtMoney.set(code, new Intl.NumberFormat(undefined, {style:"currency", currency:code, currencyDisplay:"code"}));
+    if (!fmtMoney.has(code)) {
+      try { fmtMoney.set(code, new Intl.NumberFormat(undefined, {style:"currency", currency:code, currencyDisplay:"code"})); }
+      catch { fmtMoney.set(code, null); }
+    }
     const formatter = fmtMoney.get(code);
-    return formatter.format(amount / 10 ** formatter.resolvedOptions().maximumFractionDigits);
+    if (!formatter) return `${new Intl.NumberFormat(undefined, {maximumFractionDigits:2}).format(amount)} ${code}`;
+    return formatter.format(previewMode ? amount / 10 ** formatter.resolvedOptions().maximumFractionDigits : amount);
+  }
+
+  function purchaseStamp(value, withClock = false) {
+    // Display the server-local wall clock used for monthly and annual grouping.
+    const node = timestamp(value ? `${value.slice(0, 19)}Z` : "", withClock ? serverClock : serverDate);
+    if (value) node.dateTime = value;
+    return node;
   }
 
   function timestamp(value, formatter = date) {
@@ -289,16 +305,26 @@
 
   function expenseDetails(row, details) {
     const fields = el("dl");
-    const loan = row.lent ? (row.returnedOn ? `Repaid ${timestamp(row.returnedOn).textContent}` : "Outstanding") : "No";
+    const loan = row.lent ? (row.returnedOn ? `Repaid ${purchaseStamp(row.returnedOn).textContent}` : "Outstanding") : "No";
     [["Merchant", row.merchant], ["Location", row.location], ["Comments", row.comments],
-      ["Lent", loan], ["Receipt ID", row.id]].forEach(([key, value]) => {
+      ["Lent", loan], ["Repayment receipt ID", row.returnTransactionId], ["Receipt ID", row.id],
+      ["Subtotal", row.subtotal == null ? "" : money(row.subtotal, row.currency)]].forEach(([key, value]) => {
       if (value) fields.append(el("dt", key), el("dd", value));
     });
+    if (row.receiptFile) {
+      const cell = el("dd");
+      const download = el("a", "Download original");
+      download.href = `/expenses/api/receipts/${encodeURIComponent(row.receiptFile)}`;
+      download.download = row.receiptFile;
+      cell.append(download);
+      fields.append(el("dt", "Receipt file"), cell);
+    }
     details.append(fields);
-    if (row.items?.length) {
+    for (const [label, entries] of [["Line items", row.items], ["Adjustments", row.adjustments]]) {
+      if (!entries?.length) continue;
       const items = el("ul");
-      for (const item of row.items) items.append(el("li", `${item.name} — ${money(item.amount, row.currency)}`));
-      details.append(el("h3", "Line items"), items);
+      for (const item of entries) items.append(el("li", `${item.name} — ${money(item.amount, row.currency)}`));
+      details.append(el("h3", label), items);
     }
   }
 
@@ -319,7 +345,7 @@
       const item = el("details");
       const label = yearly
         ? `${periodLabel(child.key)} · ${child.totals.map(total => money(total.amount, total.currency)).join(" / ") || "No spending"}`
-        : `${timestamp(child.purchaseTime).textContent} · ${child.merchant} · ${money(child.amount, child.currency)}`;
+        : `${purchaseStamp(child.purchaseTime).textContent} · ${child.merchant} · ${money(child.amount, child.currency)}`;
       const body = el("div", null, "detail-content");
       item.append(el("summary", label), body);
       item.addEventListener("toggle", () => {
@@ -345,12 +371,39 @@
         link.download = row.name;
         fileCell.append(link);
       } else fileCell.textContent = row.name;
+      if (!previewMode && row.status) {
+        const status = {queued:"Queued — waiting for the model", running:"Reading receipt",
+                        failed:row.error || "Receipt processing failed.", unprocessed:"Receipt not yet recorded."}[row.status];
+        if (status) fileCell.append(el("span", status, `detail-line ${row.status === "failed" ? "error" : "muted"}`));
+        if (row.status === "failed" || row.status === "unprocessed") {
+          const retry = el("button", row.status === "failed" ? "Retry" : "Read receipt");
+          retry.type = "button";
+          retry.setAttribute("aria-label", `${retry.textContent} ${row.name}`);
+          retry.addEventListener("click", async () => {
+            retry.disabled = true;
+            const message = $("upload-message");
+            message.classList.remove("error");
+            try {
+              const {status} = await api("retry", {
+                method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({receipt:row.name})
+              });
+              message.textContent = status === "recorded" ? "Receipt already recorded." : "Saved receipt queued for processing.";
+              if (view === "added") load("added", page);
+            } catch (error) {
+              message.textContent = error.message;
+              message.classList.add("error");
+              retry.disabled = false;
+            }
+          });
+          fileCell.append(retry);
+        }
+      }
       tr.append(fileCell, when);
       return body;
     }
     const single = view === "all";
     const target = `expense-detail-${index}`;
-    const title = single ? timestamp(row.purchaseTime).textContent : periodLabel(row.key);
+    const title = single ? purchaseStamp(row.purchaseTime).textContent : periodLabel(row.key);
     const toggle = el("button", title, "disclosure");
     toggle.type = "button";
     toggle.setAttribute("aria-label", single ? `${title}, ${row.merchant}, details` : `${title}, details`);
@@ -360,14 +413,14 @@
     first.append(toggle);
     if (single) {
       const time = el("span", null, "detail-line mobile-time");
-      time.append(timestamp(row.purchaseTime, clock));
+      time.append(purchaseStamp(row.purchaseTime, true));
       first.append(time);
     }
     tr.className = "expandable";
     tr.append(first);
     if (single) {
       const time = el("td", null, "time-col");
-      time.append(timestamp(row.purchaseTime, clock));
+      time.append(purchaseStamp(row.purchaseTime, true));
       tr.append(time, el("td", row.category));
     } else tr.append(el("td", row.count, "number"));
     const amount = el("td");
@@ -426,7 +479,8 @@
     $("ledger").hidden = false;
   }
 
-  async function load(nextView = view, nextPage = page) {
+  async function load(nextView = view, nextPage = page, quiet = false) {
+    clearTimeout(poll);
     const stamp = ++generation;
     pending?.abort();
     pending = new AbortController();
@@ -437,33 +491,55 @@
       $("overview").hidden = true;
       $("ledger").hidden = true;
     }
-    $("error").textContent = "";
-    $("retry").hidden = true;
-    $("loading").hidden = false;
-    $("previous").disabled = $("next").disabled = true;
+    if (!quiet) {
+      $("error").textContent = "";
+      $("partial").hidden = true;
+      $("retry").hidden = true;
+      $("loading").hidden = false;
+      $("previous").disabled = $("next").disabled = true;
+    }
     try {
       const data = await api("ledger?" + new URLSearchParams({view, page}), {signal:pending.signal});
       if (stamp !== generation) return;
-      $("preview").hidden = !data.preview;
-      $("brand").hidden = !data.preview;
-      $("chat").hidden = Boolean(data.preview);
-      report = data.stats;
+      previewMode = Boolean(data.preview);
+      $("preview").hidden = !previewMode;
+      $("brand").hidden = !previewMode;
+      $("chat").hidden = previewMode;
+      syncComposer();
+      const summary = previewMode ? data : (view === "added" ? {stats:[]} :
+        await api("stats?" + new URLSearchParams({view}), {signal:pending.signal}));
+      if (stamp !== generation) return;
+      report = summary.stats;
+      page = data.page ?? page;
+      $("partial").hidden = data.complete !== false && summary.complete !== false;
+      if (view === "added") {
+        watching = data.rows.some(row => row.status === "queued" || row.status === "running");
+        const current = JSON.stringify(data);
+        if (quiet && current === lastAdded) return;
+        lastAdded = current;
+      }
       renderStats();
       renderLedger(data);
     } catch (error) {
       if (stamp !== generation || error.name === "AbortError") return;
+      if (quiet) return;
       $("overview").hidden = $("ledger").hidden = true;
       $("error").textContent = error.message;
       $("retry").hidden = false;
     } finally {
-      if (stamp === generation) $("loading").hidden = true;
+      if (stamp === generation) {
+        $("loading").hidden = true;
+        if (view === "added" && watching && previewMode === false && !$("ledger").hidden) {
+          poll = setTimeout(() => load("added", page, true), 3000);
+        }
+      }
     }
   }
 
   function syncComposer() {
     $("attachment").hidden = !file;
     $("file-name").textContent = file?.name || "";
-    $("send").disabled = sending || (!file && !$("note").value.trim());
+    $("send").disabled = sending || previewMode === null || (!file && !$("note").value.trim());
     for (const id of ["camera", "receipt", "note", "take-photo", "attach", "remove"]) $(id).disabled = sending;
     $("send").textContent = sending ? "Sending…" : "Send";
   }
@@ -485,23 +561,36 @@
   $("composer").addEventListener("submit", async event => {
     event.preventDefault();
     const note = $("note").value.trim();
-    if (sending || (!note && !file)) return;
+    if ($("send").disabled) return;
     const message = $("upload-message");
     message.classList.remove("error");
-    if (!file) {
+    if (previewMode && !file) {
       message.textContent = "Notes aren't saved in this preview.";
       return;
     }
     sending = true;
     syncComposer();
-    message.textContent = "";
+    message.textContent = file ? "Saving original file…" : "Recording expense…";
     try {
-      const data = await api("receipts", {
-        method:"POST", headers:{"X-Receipt-Name":encodeURIComponent(file.name)}, body:file
-      });
-      file = null;
-      message.textContent = data.message + (note ? " Notes aren't saved in this preview." : "");
-      load("added", 1);
+      if (file) {
+        const headers = {"X-Receipt-Name":encodeURIComponent(file.name)};
+        if (note && !previewMode) headers["X-Receipt-Note"] = encodeURIComponent(note);
+        const data = await api("receipts", {
+          method:"POST", headers, body:file
+        });
+        file = null;
+        if (!previewMode) $("note").value = "";
+        message.textContent = data.message + (previewMode && note ? " Notes aren't saved in this preview." : "");
+        load("added", 1);
+      } else {
+        const data = await api("record", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({note})
+        });
+        $("note").value = "";
+        message.textContent = data.message;
+        load("all", 1);
+      }
     } catch (error) {
       message.textContent = error.message;
       message.classList.add("error");

@@ -434,7 +434,6 @@
     }
     .attach-chip[hidden] { display: none !important; }
     .attach-chip > i { color: var(--accent); width: 16px; text-align: center; }
-    #chip-photo > i { margin-left: 0.7rem; }
     .attach-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .chip-clear {
       display: inline-flex;
@@ -510,7 +509,6 @@
     }
     #prompt-tools button:hover,
     #prompt-tools button[aria-expanded="true"] { color: var(--text); background: #2a2a2a; }
-    #camera-btn[hidden] { display: none !important; }
     #clip-menu {
       position: absolute;
       right: 40px;
@@ -539,43 +537,6 @@
     #clip-menu button:hover { background: #383838; }
     #clip-menu i { font-size: 16px; }
     html.no-dir-picker #clip-folder { display: none !important; }
-    #camera-overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 40;
-      display: flex;
-      flex-direction: column;
-      background: #000;
-    }
-    #camera-overlay[hidden] { display: none !important; }
-    #camera-video {
-      flex: 1;
-      width: 100%;
-      object-fit: cover;
-      background: #000;
-    }
-    #camera-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 12px 16px max(16px, env(safe-area-inset-bottom));
-    }
-    #camera-cancel {
-      background: transparent;
-      color: #fff;
-      border: 0;
-      font: inherit;
-      cursor: pointer;
-    }
-    #camera-shutter {
-      width: 64px;
-      height: 64px;
-      border-radius: 50%;
-      border: 4px solid #fff;
-      background: #c8a45a;
-      cursor: pointer;
-    }
     #send {
       min-width: 88px;
       background: linear-gradient(180deg, #d4b56e 0%, #c8a45a 100%);
@@ -616,7 +577,7 @@
       margin: 0;
       min-height: 32px;
     }
-    #coding-label, #web-label, #job-label, #update-label, #expenses-label, #gmail-label, #calendar-label,
+    #coding-label, #web-label, #job-label, #update-label, #gmail-label, #calendar-label,
     #skill-checks label { cursor: pointer; white-space: nowrap; }
     #skill-checks { display: contents; }
     .field { display: none; }
@@ -958,6 +919,12 @@
         </svg>
         <span class="tip" aria-hidden="true">Career Search</span>
       </a>
+      <a class="header-shortcut" href="/expenses" aria-label="Expenses">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 3l2 2 2-2 3 2 3-2 2 2 2-2v18l-2-2-2 2-3-2-3 2-2-2-2 2zM9 10h6m-6 4h6"/>
+        </svg>
+        <span class="tip" aria-hidden="true">Expenses</span>
+      </a>
       <a id="profile-btn" class="header-shortcut" href="/profile" aria-label="View Profile">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="8" r="4"/>
@@ -978,7 +945,6 @@
     <label id="coding-label" for="coding"><input type="checkbox" id="coding"> Coding</label>
     <label id="job-label" for="job" title="The message is the job description. Writes a resume, cover letter, and match summary from your profile."><input type="checkbox" id="job"> Job application</label>
     <label id="update-label" for="update" title="The attached resume is the source. The message is an optional instruction."><input type="checkbox" id="update"> Update profile</label>
-    <label id="expenses-label" for="expenses" title="Log a bill or a loan. Use the camera in the message box for a receipt, or type the details. Photos are read on this computer and are not stored."><input type="checkbox" id="expenses"> Expenses</label>
     <span id="skill-checks"></span>
     <div id="repo-wrap">
       <label for="repo">GitHub</label>
@@ -1008,11 +974,6 @@
       <span id="chip-folder-name"></span>
       <button type="button" class="chip-clear" data-clear="folder" aria-label="Clear folder"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
-    <div class="attach-chip" id="chip-photo" hidden>
-      <i class="fa-solid fa-image" aria-hidden="true"></i>
-      <span>1 image selected</span>
-      <button type="button" class="chip-clear" data-clear="photo" aria-label="Clear image"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-    </div>
   </div>
   <div id="reply-note" hidden>
     <i class="fa-solid fa-reply" aria-hidden="true"></i>
@@ -1025,9 +986,6 @@
       <div id="prompt-tools">
         <button type="button" id="clip-btn" aria-label="Attach a file or folder" aria-expanded="false" aria-haspopup="true" title="Attach a file or folder">
           <i class="fa-solid fa-paperclip" aria-hidden="true"></i>
-        </button>
-        <button type="button" id="camera-btn" aria-label="Take a photo" title="Take a photo">
-          <i class="fa-solid fa-camera" aria-hidden="true"></i>
         </button>
       </div>
       <div id="clip-menu" hidden>
@@ -1043,21 +1001,10 @@
   </div>
   <div id="composer-notices" hidden>
     <div id="capacity-note" role="status"></div>
-    <div id="ocr-note" role="status"></div>
     <button id="quick-reply" type="button" class="pick" hidden>Quick reply with loaded model</button>
   </div>
   <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.html" hidden>
   <input id="attach-input" type="file" webkitdirectory directory multiple hidden>
-  <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
-  <input id="photo-pick-input" type="file" accept="image/*" hidden>
-  <div id="camera-overlay" hidden>
-    <video id="camera-video" autoplay playsinline muted></video>
-    <div id="camera-bar">
-      <button type="button" id="camera-cancel">Cancel</button>
-      <button type="button" id="camera-shutter" aria-label="Take picture"></button>
-      <span style="width:64px"></span>
-    </div>
-  </div>
   <div id="pack-overlay" hidden>
     <div id="pack-dialog" role="dialog" aria-modal="true" aria-labelledby="pack-dialog-title">
       <h2 id="pack-dialog-title">Folder</h2>
@@ -1086,17 +1033,10 @@
     const sendEl = document.getElementById("send");
     const composerNotices = document.getElementById("composer-notices");
     const capacityNote = document.getElementById("capacity-note");
-    const ocrNote = document.getElementById("ocr-note");
     const quickReplyEl = document.getElementById("quick-reply");
     let sending = false;
     let chatCapacity = null;
-    let receiptOcrError = "";
     let healthRequest = 0;
-    const OCR_MESSAGES = {
-      ocr_weights_missing: "Receipt OCR is unavailable. The server needs Tesseract or Unlimited-OCR weights. You can still type the expense.",
-      ocr_runtime_unavailable: "Receipt OCR is unavailable. The server needs Tesseract or a working CUDA OCR runtime. You can still type the expense.",
-      ocr_language_unavailable: "The server is missing a Tesseract language pack for receipts. You can still type the expense.",
-    };
 
     function refreshComposer() {
       let note = "";
@@ -1105,26 +1045,20 @@
         else if (chatCapacity === "warm") note = "A model is idle in memory. A quick reply uses only the draft text, with no tools or attachments.";
         else if (chatCapacity === "unavailable") note = "No local model fits in the available RAM. Wait for memory to free up.";
       }
-      const photoNote = expensesEl.checked ? (OCR_MESSAGES[receiptOcrError] || "") : "";
       quickReplyEl.hidden = sending || chatCapacity !== "warm";
       quickReplyEl.disabled = !promptEl.value.trim();
       if (capacityNote.textContent !== note) capacityNote.textContent = note;
-      if (ocrNote.textContent !== photoNote) ocrNote.textContent = photoNote;
-      composerNotices.hidden = !note && !photoNote;
+      composerNotices.hidden = !note;
       sendEl.disabled = sending || (chatCapacity !== null && chatCapacity !== "ready");
     }
     const threadEl = document.getElementById("thread");
     const codingEl = document.getElementById("coding");
     const jobEl = document.getElementById("job");
     const updateEl = document.getElementById("update");
-    const expensesEl = document.getElementById("expenses");
-    const photoInput = document.getElementById("photo-input");
-    const photoPickInput = document.getElementById("photo-pick-input");
     const fileInput = document.getElementById("file-input");
     const folderInput = document.getElementById("attach-input");
     const clipBtn = document.getElementById("clip-btn");
     const clipMenu = document.getElementById("clip-menu");
-    const cameraBtn = document.getElementById("camera-btn");
     const attachStrip = document.getElementById("attach-strip");
     const skillChecks = document.getElementById("skill-checks");
     let skillRows = [];
@@ -1145,7 +1079,7 @@
     let fileHandle = null;
     let folderHandle = null;
     let seedHandle = null;
-    const held = { file: null, folder: null, seed: null, photo: null };
+    const held = { file: null, folder: null, seed: null };
     let pendingReply = null;
 
     function selectedSkill() {
@@ -1158,7 +1092,7 @@
     }
 
     function allowChatFolder() {
-      return !jobEl.checked && !updateEl.checked && !expensesEl.checked && (!selectedSkill() || plannerOn());
+      return !jobEl.checked && !updateEl.checked && (!selectedSkill() || plannerOn());
     }
 
     function isPlannerTurn(turn) {
@@ -1198,30 +1132,20 @@
         jobEl.checked = false;
         codingEl.checked = false;
         updateEl.checked = false;
-        expensesEl.checked = false;
       } else if (prefer === "job") {
         clearSkills("");
         codingEl.checked = false;
         updateEl.checked = false;
-        expensesEl.checked = false;
       } else if (prefer === "coding") {
         jobEl.checked = false;
         clearSkills("");
-        expensesEl.checked = false;
       } else if (prefer === "update") {
         jobEl.checked = false;
         clearSkills("");
         codingEl.checked = false;
-        expensesEl.checked = false;
-      } else if (prefer === "expenses") {
-        jobEl.checked = false;
-        codingEl.checked = false;
-        updateEl.checked = false;
-        clearSkills("");
       }
       const skillOn = Boolean(selectedSkill());
-      const expenses = expensesEl.checked;
-      if (jobEl.checked || (skillOn && !plannerOn()) || updateEl.checked || expenses) {
+      if (jobEl.checked || (skillOn && !plannerOn()) || updateEl.checked) {
         webEl.checked = false;
         gmailEl.checked = false;
         calendarEl.checked = false;
@@ -1232,11 +1156,7 @@
       const coding = codingEl.checked;
       repoWrap.classList.toggle("open", coding);
       seedWrap.classList.toggle("open", coding);
-      promptEl.placeholder = expenses
-        ? "Who, what, or extra notes (optional if you have a photo)"
-        : plannerOn()
-          ? "Brief, dates, constraints (folder optional)"
-          : "Ask something";
+      promptEl.placeholder = plannerOn() ? "Brief, dates, constraints (folder optional)" : "Ask something";
       refreshToolsToggle();
     }
 
@@ -1256,7 +1176,6 @@
       if (codingEl.checked) bits.push("Coding");
       if (jobEl.checked) bits.push("Job");
       if (updateEl.checked) bits.push("Update");
-      if (expensesEl.checked) bits.push("Expenses");
       const skill = selectedSkill();
       if (skill) {
         const row = skillRows.find((item) => item.id === skill);
@@ -1266,7 +1185,6 @@
       if (gmailEl.checked) bits.push("Gmail");
       if (calendarEl.checked) bits.push("Calendar");
       if (held.file || fileHandle) bits.push("File");
-      if (held.photo) bits.push("Photo");
       if (held.folder || folderHandle) bits.push("Folder");
       if (seedWrap.classList.contains("picked")) bits.push("Project");
       if (threadEl.value) bits.push("Notebook");
@@ -1277,7 +1195,6 @@
     codingEl.addEventListener("change", () => { syncModes(codingEl.checked ? "coding" : ""); rememberUpdate(); });
     jobEl.addEventListener("change", () => { syncModes(jobEl.checked ? "job" : ""); rememberUpdate(); });
     updateEl.addEventListener("change", () => { syncModes(updateEl.checked ? "update" : ""); rememberUpdate(); });
-    expensesEl.addEventListener("change", () => { syncModes(expensesEl.checked ? "expenses" : ""); rememberUpdate(); });
 
     function mountSkills(list) {
       skillChecks.innerHTML = "";
@@ -1520,7 +1437,6 @@
           no_readable_files: "No pdf, docx, xlsx, txt, md, csv, or html files were in that selection.",
           file_too_large: "That upload is too large.",
           one_file: "Select one file.",
-          ...OCR_MESSAGES,
         };
         throw new Error(known[data.error] || data.error || "Upload failed");
       }
@@ -1632,7 +1548,6 @@
       const folderName = folderLabel();
       const fileChip = document.getElementById("chip-file");
       const folderChip = document.getElementById("chip-folder");
-      const photoChip = document.getElementById("chip-photo");
       fileChip.hidden = !fileName;
       document.getElementById("chip-file-name").textContent = fileName;
       folderChip.hidden = !folderName;
@@ -1642,22 +1557,13 @@
         folderText = folderName + " · " + (count === 1 ? "1 file" : count + " files");
       }
       document.getElementById("chip-folder-name").textContent = folderText;
-      photoChip.hidden = !held.photo;
-      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden;
-      cameraBtn.hidden = Boolean(held.photo);
+      attachStrip.hidden = fileChip.hidden && folderChip.hidden;
       refreshToolsToggle();
     }
 
     async function dropHandle(key) {
       if (key === "reply") {
         setPendingReply(null);
-        return;
-      }
-      if (key === "photo") {
-        held.photo = null;
-        if (photoInput) photoInput.value = "";
-        if (photoPickInput) photoPickInput.value = "";
-        refreshAttachStrip();
         return;
       }
       const slot = handleSlot(key);
@@ -1862,87 +1768,10 @@
       if (clipBtn) clipBtn.setAttribute("aria-expanded", "false");
     }
 
-    function setPhoto(file) {
-      if (!file) return;
-      held.photo = file;
-      closeClipMenu();
-      refreshAttachStrip();
-    }
-
-    function pickImageFile() {
-      const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-      if (coarse && photoInput) photoInput.click();
-      else if (photoPickInput) photoPickInput.click();
-      else if (photoInput) photoInput.click();
-    }
-
-    function stopCamera() {
-      const overlay = document.getElementById("camera-overlay");
-      const video = document.getElementById("camera-video");
-      const stream = video && video.srcObject;
-      if (stream && stream.getTracks) stream.getTracks().forEach((track) => track.stop());
-      if (video) video.srcObject = null;
-      if (overlay) overlay.hidden = true;
-    }
-
-    async function openCamera() {
-      if (held.photo) return;
-      closeClipMenu();
-      const overlay = document.getElementById("camera-overlay");
-      const video = document.getElementById("camera-video");
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !overlay || !video) {
-        pickImageFile();
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
-          audio: false,
-        });
-        video.srcObject = stream;
-        overlay.hidden = false;
-        try { await video.play(); } catch (e) {}
-      } catch (err) {
-        pickImageFile();
-      }
-    }
-
-    function takePicture() {
-      const video = document.getElementById("camera-video");
-      if (!video || !video.videoWidth) {
-        stopCamera();
-        pickImageFile();
-        return;
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d").drawImage(video, 0, 0);
-      canvas.toBlob((blob) => {
-        stopCamera();
-        if (!blob) {
-          pickImageFile();
-          return;
-        }
-        setPhoto(new File([blob], "photo.jpg", { type: blob.type || "image/jpeg" }));
-      }, "image/jpeg", 0.92);
-    }
-
     function wirePickers() {
       bindHeldInput(fileInput, "file");
       bindHeldInput(folderInput, "folder");
       bindPick("seed-btn", "seed-input", "seed-name", "seed");
-      function onPhotoFile(input) {
-        if (!input) return;
-        input.addEventListener("change", () => {
-          const file = input.files && input.files[0];
-          if (!file) return;
-          setPhoto(file);
-          input.value = "";
-        });
-      }
-      onPhotoFile(photoInput);
-      onPhotoFile(photoPickInput);
       if (clipBtn) {
         clipBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -1964,9 +1793,6 @@
           closeClipMenu();
         }
       });
-      cameraBtn.addEventListener("click", openCamera);
-      document.getElementById("camera-cancel").addEventListener("click", stopCamera);
-      document.getElementById("camera-shutter").addEventListener("click", takePicture);
       const packOverlay = document.getElementById("pack-overlay");
       const packClose = document.getElementById("pack-close");
       if (packClose) packClose.addEventListener("click", closePackModal);
@@ -2219,11 +2045,9 @@
       held.file = null;
       held.folder = null;
       held.seed = null;
-      held.photo = null;
       await dropHandle("file");
       await dropHandle("folder");
       await dropHandle("seed");
-      await dropHandle("photo");
     }
 
     function replyPreview(text) {
@@ -2744,9 +2568,8 @@
       const prompt = draft.trim();
       const updating = !quick && updateEl.checked;
       const skillId = quick ? "" : selectedSkill();
-      const loggingExpenses = !quick && expensesEl.checked;
       if (quick ? (quickReplyEl.hidden || quickReplyEl.disabled) :
-          ((!prompt && !updating && !skillId && !(loggingExpenses && held.photo)) || sendEl.disabled)) return;
+          ((!prompt && !updating && !skillId) || sendEl.disabled)) return;
       if (isCompact()) setToolsOpen(false);
       sending = true;
       refreshComposer();
@@ -2768,23 +2591,10 @@
         showError(text);
       };
       try {
-        let photoUpload = null;
         if (!quick) {
-          if (held.photo && !loggingExpenses) {
-            undo("Photo is only used with Expenses for now.");
-            return;
-          }
-          if (loggingExpenses && held.photo) {
-            const check = await fetch("/upload-photo?check=1", { method: "POST" });
-            if (!check.ok) {
-              const status = await check.json().catch(() => ({}));
-              throw new Error(OCR_MESSAGES[status.error] || "The server could not check receipt OCR. Try again or type the expense.");
-            }
-            photoUpload = await uploadPicked("/upload-photo", [{ file: held.photo, rel: held.photo.name }], held.photo.name);
-          }
-          if (held.file && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
+          if (held.file && !jobEl.checked && !selectedSkill()) {
             fileUpload = await uploadPicked("/upload-file", [{ file: held.file, rel: held.file.name }], held.file.name);
-          } else if (fileHandle && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
+          } else if (fileHandle && !jobEl.checked && !selectedSkill()) {
             try {
               fileUpload = await uploadHandle(fileHandle, "/upload-file");
             } catch (err) {
@@ -2830,13 +2640,12 @@
         }
         host = card("you");
         addReplyRef(host, replyTo);
-        if (photoUpload) appendSelection(host, photoUpload);
         if (!quick) {
-          if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
+          if (fileUpload && !jobEl.checked && !selectedSkill()) appendSelection(host, fileUpload);
           if (folderUpload && allowChatFolder()) appendSelection(host, folderUpload);
           if (codingEl.checked && seedUpload) appendSelection(host, seedUpload);
         }
-        add("msg", prompt || (updating ? "Update profile" : (loggingExpenses ? "Receipt" : "")), host);
+        add("msg", prompt || (updating ? "Update profile" : ""), host);
         if (promptEl.value === draft) promptEl.value = "";
         fitPrompt();
         setProgress("Working…", {});
@@ -2848,20 +2657,18 @@
             thread_id: threadEl.value || null,
             coding: codingEl.checked,
             job: jobEl.checked,
-            expenses: loggingExpenses,
             skill: selectedSkill(),
             update_profile: updating,
-            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && !loggingExpenses && (!selectedSkill() || plannerOn()),
-            gmail: gmailEl.checked && !gmailEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
-            calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill() && !loggingExpenses,
+            web: webEl.checked && !webEl.disabled && !jobEl.checked && !updating && (!selectedSkill() || plannerOn()),
+            gmail: gmailEl.checked && !gmailEl.disabled && !jobEl.checked && !updating && !selectedSkill(),
+            calendar: calendarEl.checked && !calendarEl.disabled && !jobEl.checked && !updating && !selectedSkill(),
             git_remote: codingEl.checked ? (repoEl.value || "").trim() : "",
             seed_id: codingEl.checked && seedUpload ? seedUpload.id : "",
             folder_id: folderUpload && allowChatFolder() ? folderUpload.id : "",
             folder: folderUpload && plannerOn()
               ? { name: folderUpload.name || "", files: (folderUpload.entries || []).map((row) => row && row.name).filter(Boolean) }
               : null,
-            file_id: fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses ? fileUpload.id : "",
-            photo_id: loggingExpenses && photoUpload ? photoUpload.id : "",
+            file_id: fileUpload && !jobEl.checked && !selectedSkill() ? fileUpload.id : "",
             reply_to: replyTo && replyTo.id ? { id: replyTo.id } : null,
           })),
         });
@@ -2884,12 +2691,6 @@
             skill_and_coding: "Use one skill or Coding, not both.",
             skill_and_job: "Use one skill or Job application, not both.",
             skill_and_update: "Use one skill or Update profile, not both.",
-            expenses_and_coding: "Use Expenses or Coding, not both.",
-            expenses_and_job: "Use Expenses or Job application, not both.",
-            expenses_and_update: "Use Expenses or Update profile, not both.",
-            expenses_and_skill: "Use Expenses or one skill, not both.",
-            unsupported_image: "Use a photo of the receipt (jpeg, png, webp, or heic).",
-            ...OCR_MESSAGES,
             many_skills: "Turn on one skill at a time.",
             unknown_skill: "That skill is not installed.",
             git_and_folder: "Use a GitHub URL or a project folder, not both.",
@@ -3128,7 +2929,6 @@
         if (request !== healthRequest) return;
         if (res.ok) {
           chatCapacity = data.chat_capacity || null;
-          receiptOcrError = data.receipt_ocr_error || "";
           refreshComposer();
         }
         paintHealth(data);
