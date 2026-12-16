@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from functools import lru_cache
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+import requests
 
 import search
 import web_scrape
@@ -18,6 +21,16 @@ GOVERNMENT = {
     "FRA": "francetravail.fr", "NLD": "werk.nl", "BEL": "vdab.be",
     "GBR": "findajob.dwp.gov.uk", "IRL": "jobsireland.ie", "USA": "usajobs.gov",
     "CAN": "jobbank.gc.ca", "AUS": "workforceaustralia.gov.au", "IND": "ncs.gov.in",
+}
+_FINLAND = "www.workinfinland.com"
+_SWEDEN = "jobs.workinsweden.com"
+_DIRECT_COUNTRIES = {_FINLAND: "FIN", _SWEDEN: "SWE"}
+_DIRECT_HOSTS = {
+    "workinfinland.com": _FINLAND,
+    _FINLAND: _FINLAND,
+    "workinsweden.com": _SWEDEN,
+    "www.workinsweden.com": _SWEDEN,
+    _SWEDEN: _SWEDEN,
 }
 
 
@@ -85,6 +98,26 @@ def region(location: str) -> tuple[str | None, list[str]]:
     return code, sorted(countries[x] for x in borders.get(code, []) if x in countries)
 
 
+def expand_country_lists(locations):
+    """Split legacy lists of country names, but keep City, Country together."""
+    expanded = []
+    for location in locations:
+        parts = [part.strip() for part in location.split(",")]
+        if len(parts) > 1:
+            countries = {name.casefold() for name in _geography()[0].values()}
+            if all(part.casefold() in countries for part in parts):
+                expanded.extend(parts)
+                continue
+        expanded.append(location)
+    return list(dict.fromkeys(expanded))
+
+
+def direct_host(domain, country=None):
+    """Resolve a configured domain to its known public job-board adapter, if any."""
+    host = _DIRECT_HOSTS.get(domain, "")
+    return host if not country or _DIRECT_COUNTRIES.get(host) == country else ""
+
+
 def date(raw) -> str:
     try:
         value = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
@@ -107,6 +140,144 @@ def visible_date(text: str, pattern: str) -> str:
         except ValueError:
             continue
     return ""
+
+
+def _board_response(host, path, params):
+    url = f"https://{host}{path}"
+    if not web_scrape._check_url(url).get("ok"):
+        raise RuntimeError(f"{host}: job board unreachable.")
+    try:
+        response = requests.get(url, params=params, timeout=(5, 15), allow_redirects=False)
+    except requests.RequestException:
+        raise RuntimeError(f"{host}: job board unreachable.") from None
+    if response.status_code != 200:
+        raise RuntimeError(f"{host}: direct search returned HTTP {response.status_code}.")
+    return response
+
+
+def _place_key(text):
+    raw = unicodedata.normalize("NFKD", str(text or "").casefold())
+    return " ".join(re.sub(r"[^\w]+", " ", "".join(c for c in raw if not unicodedata.combining(c))).split())
+
+
+def _board_city(location, code):
+    countries, codes, _, _ = _geography()
+    if codes.get(location.casefold()) == code or location.casefold() == countries.get(code, "").casefold():
+        return ""
+    city = _place_key(location.rsplit(",", 1)[0])
+    return {"gothenburg": "goteborg", "helsingfors": "helsinki", "abo": "turku"}.get(city, city)
+
+
+def discover_direct(role, location, level, host, cutoff):
+    """Search a supported board through its public UI/API, without web-search fallback."""
+    if host not in _DIRECT_COUNTRIES:
+        return
+    country = _DIRECT_COUNTRIES[host]
+    code, _ = region(location)
+    if code and code != country:
+        return
+    city = _board_city(location, country)
+    keyword = f"{role} {level}".strip()
+    feed = _finland_jobs(keyword) if host == _FINLAND else _sweden_jobs(keyword)
+    for row in feed:
+        places = row.pop("places")
+        if city and city not in places:
+            continue
+        if row.get("postedDate") and row["postedDate"][:10] < cutoff[:10]:
+            continue
+        yield {**row, "sourceDomain": host, "discoveryMethod": "direct"}
+
+
+def _finland_jobs(keyword):
+    seen = set()
+    for page in range(1, 13):
+        response = _board_response(_FINLAND, "/api/jobs/", {"query": keyword, "limit": 50, "page": page})
+        try:
+            body = response.json()
+            rows, pages = body["jobs"], body["totalPages"]
+            if not isinstance(rows, list) or type(pages) is not int or pages < 0:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError(f"{_FINLAND}: unrecognized job-list response.") from None
+        new = 0
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            url = public_url(item.get("externalUrl", ""))
+            title = str(item.get("title") or "").strip()[:240]
+            if not url or not title or url in seen:
+                continue
+            seen.add(url)
+            new += 1
+            employer = item.get("employer")
+            yield {"url": url, "title": title, "id": posting_id(url), "postedDate": date(item.get("datePosted")),
+                   "lastDate": date(item.get("expireDate")) or None,
+                   "places": {_place_key(employer.get("city"))} if isinstance(employer, dict) else set()}
+        if page >= pages and (not rows or new):
+            return
+        if not new:
+            raise RuntimeError(f"{_FINLAND}: direct search pagination stopped advancing.")
+    raise RuntimeError(f"{_FINLAND}: more direct results than this search could cover.")
+
+
+class _SwedenResults(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.cards = []
+        self.results = False
+        self.more = ""
+
+    def handle_starttag(self, tag, attributes):
+        attr = dict(attributes)
+        if attr.get("id") == "job-results":
+            self.results = True
+        if tag != "a":
+            return
+        if attr.get("id") == "job-load-more":
+            self.more = attr.get("href") or ""
+        if "data-job-card" in attr:
+            try:
+                data = json.loads(attr.get("data-job") or "")
+            except json.JSONDecodeError:
+                return
+            if isinstance(data, dict):
+                self.cards.append((attr.get("href") or "", data))
+
+
+def _sweden_jobs(keyword):
+    seen = set()
+    shown = 0
+    while True:
+        params = {"s": keyword}
+        if shown:
+            params["shown"] = shown
+        response = _board_response(_SWEDEN, "/jobs/", params)
+        page = _SwedenResults()
+        page.feed(response.text)
+        if not page.results or (not page.cards and "No jobs match your search." not in response.text):
+            raise RuntimeError(f"{_SWEDEN}: unrecognized job-list response.")
+        new = 0
+        for href, card in page.cards:
+            url = public_url(urljoin(f"https://{_SWEDEN}/jobs/", href))
+            title = str(card.get("job_title") or "").strip()[:240]
+            if not title or not url or url_domain(url) != _SWEDEN or url in seen:
+                continue
+            seen.add(url)
+            new += 1
+            yield {"url": url, "title": title, "id": str(card.get("job_id") or posting_id(url)),
+                   "postedDate": date(card.get("job_published_date")),
+                   "places": {_place_key(card.get(key)) for key in ("job_municipality", "job_region")}}
+        if page.cards and not new:
+            raise RuntimeError(f"{_SWEDEN}: direct search pagination stopped advancing.")
+        if not page.more:
+            return
+        next_url = urlsplit(urljoin(f"https://{_SWEDEN}/jobs/", page.more))
+        value = dict(parse_qsl(next_url.query)).get("shown", "")
+        if next_url.hostname != _SWEDEN or next_url.path != "/jobs/" or not re.fullmatch(r"[0-9]{1,4}", value):
+            raise RuntimeError(f"{_SWEDEN}: unrecognized job-list pagination.")
+        if not shown < int(value) <= 250:
+            raise RuntimeError(f"{_SWEDEN}: more direct results than this search could cover.")
+        shown = int(value)
 
 
 def discover(role: str, location: str, level: str, domain: str, cutoff: str):

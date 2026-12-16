@@ -469,13 +469,19 @@ class CareerSearch:
 
     def _prepare(self, browser, row, snapshot, save_destination=None):
         listing = browser.listing(row["url"])
+        direct = row.get("discoveryMethod") == "direct"
+        if direct:
+            # A board can publish a listing that lives on another host.
+            listing["sourceDomain"] = row["sourceDomain"]
+            if not listing.get("lastDate") and row.get("lastDate"):
+                listing["lastDate"] = row["lastDate"]
         if listing.get("closed"):
             return listing
         jd = listing["description"]
         posted = listing.get("postedDate") or row.get("postedDate")
         # A search engine's index date is not a posting date. Require a date
-        # from the listing or provider metadata before including it in a window.
-        if row.get("cutoff") and (not posted or posted[:10] < row["cutoff"][:10]):
+        # for indexed results. Native boards also return active, undated jobs.
+        if row.get("cutoff") and ((posted and posted[:10] < row["cutoff"][:10]) or (not posted and not direct)):
             return {"older": True}
         destination = application_site({**row, **listing})
         if save_destination is not None:
@@ -564,20 +570,29 @@ class CareerSearch:
         old = plan.get("cutoffs", {})
         successful = 0
 
-        def find(role, location):
+        def find(role, location, *, direct=False):
             nonlocal successful
             code, _ = sources.region(location)
-            domains = pref["sources"] or [sources.GOVERNMENT.get(code, "eures.europa.eu"), ""]
+            if direct:
+                domains = list(dict.fromkeys(host for domain in pref["sources"] if (host := sources.direct_host(domain, code))))
+                discover = sources.discover_direct
+            else:
+                domains = pref["sources"] or [sources.GOVERNMENT.get(code, "eures.europa.eu"), ""]
+                discover = sources.discover
             distinct = set()
             for domain in domains:
+                if self._stop.is_set():
+                    raise RuntimeError("Career worker stopped.")
                 scope = _hash(role.casefold(), location.casefold(), pref["level"].casefold(), domain)
+                if direct:
+                    scope = _hash("direct", scope)
                 if scope in scope_hits:
                     distinct.update(scope_hits[scope])
                     continue
                 matched = scope_hits[scope] = set()
                 cutoff = old.get(scope) or _ago(days=28)
                 try:
-                    for hit in sources.discover(role, location, pref["level"], domain, cutoff):
+                    for hit in discover(role, location, pref["level"], domain, cutoff):
                         if hit.get("postedDate") and hit["postedDate"][:10] < cutoff[:10]:
                             continue
                         key = _hash(owner, hit["url"])
@@ -595,37 +610,22 @@ class CareerSearch:
                 distinct.update(matched)
             return distinct
 
-        try:
-            for role in pref["roles"]:
-                hits = set()
-                nearby = set()
-                for location in pref["locations"]:
-                    hits.update(find(role, location))
-                    nearby.update(sources.region(location)[1])
-                if self._new_count(db, hits) < 10:
-                    for place in sorted(nearby):
-                        hits.update(find(role, place))
-                if self._new_count(db, hits) < 10:
-                    try:
-                        for variant in dict.fromkeys(self._variants(role, pref["level"])):
-                            for place in dict.fromkeys(pref["locations"] + sorted(nearby)):
-                                hits.update(find(variant, place))
-                            if self._new_count(db, hits) >= 10:
-                                break
-                    except Exception as exc:
-                        errors.append(_error(exc))
+        def save_and_prepare():
             found = []
             for key, row in candidates.items():
                 stamp = now()
                 result = db.jobs.update_one({"_id": key}, {"$setOnInsert": {
-                    **row, "sourceDomain": sources.url_domain(row["url"]),
+                    **row, "sourceDomain": row.get("sourceDomain") or sources.url_domain(row["url"]),
                     "foundDate": stamp, "sortDate": row.get("postedDate") or stamp, "lastUpdated": stamp,
-                    "status": "found", "applied": False, "attemptCount": 0, "description": "", "lastDate": None,
+                    "status": "found", "applied": False, "attemptCount": 0, "description": "",
+                    "lastDate": row.get("lastDate"),
                     "applicationMethod": None, "resume": None, "coverLetter": None, "matchEvaluationParams": {},
                     "preparing": True, "hasDocuments": False,
                 }}, upsert=True)
                 if result.upserted_id:
                     found.append({**row, "foundDate": stamp})
+            candidates.clear()
+            retained = set()
             if found:
                 try:
                     with sources.Browser() as browser:
@@ -648,11 +648,47 @@ class CareerSearch:
                                     patch["id"] = source_id
                                 if patch.pop("closed", False):
                                     patch.update(status="expired", expiredAt=now())
+                                else:
+                                    retained.add(row["_id"])
                                 db.jobs.update_one({"_id": row["_id"]}, {"$set": {
                                     **patch, "preparing": False, "lastUpdated": now()}})
+                except Exception as exc:
+                    errors.append(_error(exc))
                 finally:
                     db.jobs.update_many({"owner": owner, "preparing": True}, {"$set": {
                         "preparing": False, "preparationError": "Preparation interrupted. Use Rebuild."}})
+            return retained
+
+        try:
+            locations = sources.expand_country_lists(pref["locations"])
+            direct_hits = {}
+            if any(sources.direct_host(domain) for domain in pref["sources"]):
+                for role in pref["roles"]:
+                    direct_hits[role] = set().union(*(find(role, place, direct=True) for place in locations))
+            direct_new = save_and_prepare()
+            for role in pref["roles"]:
+                hits = direct_new.intersection(direct_hits.get(role, ()))
+                nearby = set()
+                for location in locations:
+                    hits.update(find(role, location))
+                    nearby.update(sources.region(location)[1])
+
+                def new_count():
+                    return len(hits & direct_new) + self._new_count(db, hits - direct_new)
+
+                if new_count() < 10:
+                    for place in sorted(nearby):
+                        hits.update(find(role, place))
+                if new_count() < 10:
+                    try:
+                        for variant in dict.fromkeys(self._variants(role, pref["level"])):
+                            for place in dict.fromkeys(locations + sorted(nearby)):
+                                hits.update(find(variant, place))
+                            if new_count() >= 10:
+                                break
+                    except Exception as exc:
+                        errors.append(_error(exc))
+            save_and_prepare()
         except Exception as exc:
             errors.append(_error(exc))
             cutoffs.clear()
