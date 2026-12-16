@@ -161,6 +161,9 @@ def run_expense(
     photo: bytes | Path | None = None,
     photo_name: str = "",
     receipt_file: str = "",
+    draft_only: bool = False,
+    corrections: str = "",
+    report_model: Callable[[str], None] | None = None,
     complete: Callable[..., str] | None = None,
     ocr: Callable[..., list[str]] | None = None,
     ocr_text: str | None = None,
@@ -173,15 +176,23 @@ def run_expense(
             "Expenses needs a local model. Start the app without --no-model.",
             ok=True,
         )
-    lines = _ocr_lines(photo, status, ocr=ocr, ocr_text=ocr_text)
+    lines = _ocr_lines(photo, status, ocr=ocr, ocr_text=ocr_text, report_model=report_model)
     if isinstance(lines, dict):
         return lines
     ocr_body = "\n".join(lines)
+    if report_model:
+        report_model("")
+        status("Loading expense model")
     try:
         fn = session.require()
     except Exception as exc:
         return result("expenses", f"The local model did not load ({exc}).", ok=False)
     try:
+        if report_model:
+            import models
+            report_model("Provided model" if complete else models.loaded_model_name())
+        if draft_only:
+            return _build_draft(fn, note, ocr_body, status, device_id, receipt_file, corrections)
         return _run(fn, note, ocr_body, status, device_id=device_id, photo=bool(photo), receipt_file=receipt_file)
     finally:
         session.close()
@@ -193,6 +204,7 @@ def _ocr_lines(
     *,
     ocr: Callable[..., list[str]] | None,
     ocr_text: str | None,
+    report_model: Callable[[str], None] | None = None,
 ) -> list[str] | dict:
     if ocr_text is not None:
         if isinstance(ocr_text, list):
@@ -204,6 +216,8 @@ def _ocr_lines(
     backend, detail = _photo_ocr_backend() if ocr is None else ("injected", "")
     if not backend:
         return _photo_failure(detail)
+    if report_model:
+        report_model({"tesseract": f"Tesseract ({_receipt_language()})", "unlimited": "Unlimited-OCR"}.get(backend, "Provided OCR"))
     status("Preparing the receipt")
     path = None
     try:
@@ -232,6 +246,44 @@ def _ocr_lines(
         bill_image.cleanup(path)
         if backend == "unlimited":
             unlimited_ocr.unload()
+
+
+def _build_draft(complete, note, ocr_body, status, device_id, receipt_file, corrections) -> dict:
+    status("Extracting the bill")
+    loans = _open_loans()
+
+    def prepare(fields):
+        if fields is None:
+            return {"ok": False, "error": "no_fields"}
+        intent = str(fields.get("intent") or "expense").strip().lower()
+        loan = str(fields.get("match_receipt_id") or "").strip() if intent == "return" else ""
+        if intent == "return" and not any(entry["receipt_id"] == loan for entry in loans):
+            return {"ok": False, "error": "loan_not_matched"}
+        return expenses.prepare_expense(
+            device_id, fields, lent=intent == "lent", receipt_file=receipt_file, repayment_for=loan,
+            repayment_on=expenses.purchase_utc(fields.get("returned_on") or fields.get("purchase_time")) if loan else None,
+        )
+
+    fields = _extract(complete, note, ocr_body, loans, corrections=corrections)
+    prepared = prepare(fields)
+    if prepared.get("error") == "bad_totals":
+        status("Checking the totals")
+        corrected = _extract(complete, note, ocr_body, loans, mismatch=prepared["detail"],
+                             previous=fields, corrections=corrections)
+        if corrected is not None:
+            prepared = prepare(corrected)
+    if not prepared.get("ok"):
+        messages = {
+            "no_fields": "The model did not return bill fields. Try Re-build with a note.",
+            "loan_not_matched": "No open loan matched this repayment. Try Re-build with the loan details.",
+        }
+        error = prepared["error"]
+        return result("expenses", messages.get(error) or _save_error(prepared), ok=False)
+    # The receipt file's unique suffix gives a stable commit identity across sync retries.
+    row = prepared["expense"]
+    suffix = receipt_file.rsplit("-", 1)[-1].split(".", 1)[0]
+    row["_id"] = row["receipt_id"] = f'{row["receipt_id"]}-{suffix}'
+    return {"draft": expenses.public_expense(row)}
 
 
 def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: bool, receipt_file: str = "") -> dict:
@@ -336,12 +388,15 @@ def _extract(
     *,
     mismatch: str | None = None,
     previous: dict[str, Any] | None = None,
+    corrections: str = "",
 ) -> dict[str, Any] | None:
     user = "User note:\n" + (note or "(none)") + "\n\n"
     if ocr_body:
         user += "OCR text:\n" + ocr_body[:_OCR_CAP] + "\n\n"
     else:
         user += "OCR text:\n(none — no photo was uploaded)\n\n"
+    if corrections:
+        user += f"User corrections for this rebuild (apply to the extracted expense fields):\n{corrections}\n\n"
     if lent_rows:
         user += "Open Lent rows on this server (for return matching):\n"
         user += json.dumps(lent_rows, ensure_ascii=False) + "\n"

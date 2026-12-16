@@ -777,6 +777,7 @@ def generate(
     *,
     quick: bool = False,
     fresh_context: bool = False,
+    stop_event: threading.Event | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     run_id, agent = _ctx()
@@ -800,6 +801,8 @@ def generate(
         )
     isolated = quick or fresh_context
     try:
+        if stop_event is not None and stop_event.is_set():
+            return {"ok": False, "error": "stopped"}
         if messages is None:
             messages = [{"role": "user", "content": prompt or ""}]
         payload = _fold_system_messages(messages) if _NO_SYSTEM_ROLE and not fresh_context else list(messages)
@@ -815,12 +818,29 @@ def generate(
             )
         if isolated:
             _LLM.reset()
+
+        def complete(payload):
+            options = {"messages": payload, "temperature": kwargs.get("temperature", 0.2),
+                       "max_tokens": kwargs.get("max_tokens", config.GENERATE_MAX_TOKENS)}
+            if stop_event is None:
+                out = _LLM.create_chat_completion(**options)
+                return out["choices"][0]["message"]["content"] or ""
+            # The installed llama-cpp chat API does not expose a stopping criterion.
+            # Consume its stream here so cancellation can be checked between chunks.
+            chunks = _LLM.create_chat_completion(**options, stream=True)
+            pieces = []
+            try:
+                for chunk in chunks:
+                    if stop_event.is_set():
+                        break
+                    if chunk["choices"]:
+                        pieces.append(chunk["choices"][0].get("delta", {}).get("content") or "")
+            finally:
+                chunks.close()
+            return "".join(pieces)
+
         try:
-            out = _LLM.create_chat_completion(
-                messages=payload,
-                temperature=kwargs.get("temperature", 0.2),
-                max_tokens=kwargs.get("max_tokens", config.GENERATE_MAX_TOKENS),
-            )
+            text = complete(payload)
         except Exception as exc:
             if "system role not supported" not in str(exc).lower():
                 raise
@@ -829,12 +849,9 @@ def generate(
             if isolated:
                 _LLM.reset()
             payload = _fold_system_messages(messages)
-            out = _LLM.create_chat_completion(
-                messages=payload,
-                temperature=kwargs.get("temperature", 0.2),
-                max_tokens=kwargs.get("max_tokens", config.GENERATE_MAX_TOKENS),
-            )
-        text = out["choices"][0]["message"]["content"] or ""
+            text = complete(payload)
+        if stop_event is not None and stop_event.is_set():
+            return {"ok": False, "error": "stopped"}
         return logger.finish(
             event="tool",
             tool="generate",
@@ -861,6 +878,10 @@ def generate(
 
 def has_warm_model() -> bool:
     return bool(_LLM is not None and _LOADED_ROLE and not _INFER_LOCK.locked())
+
+
+def loaded_model_name() -> str:
+    return _LOADED_PATH.name if _LOADED_PATH is not None else ""
 
 
 def generate_quick(prompt: str) -> dict[str, Any]:
@@ -954,8 +975,11 @@ def generate_open(
     temperature: float = 0.4,
     max_tokens: int = 16384,
     agent_name: str = "completions",
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """One-shot chat completion; only an explicit opt-in retains the GGUF."""
+    if stop_event is not None and stop_event.is_set():
+        return {"ok": False, "error": "stopped"}
     try:
         requested = int(max_tokens)
     except (TypeError, ValueError):
@@ -991,6 +1015,7 @@ def generate_open(
             temperature=temp,
             max_tokens=limit,
             fresh_context=True,
+            **({"stop_event": stop_event} if stop_event is not None else {}),
         )
     finally:
         if shared_model is not True and _LLM is not None:

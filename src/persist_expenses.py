@@ -16,7 +16,7 @@ import database
 import persist
 import persist_queue
 import server_id
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 SLACK = Decimal("0.05")
 MIN_TOTAL = Decimal("0.5")
@@ -74,12 +74,11 @@ def mint_receipt_id(store: str, location: str, when: datetime) -> str:
     return f"{_slug(store)}_{_slug(location)}_{stamp}"
 
 
-def addExpense(
+def prepare_expense(
     device_id: str,
     fields: dict[str, Any],
     *,
     lent: bool = False,
-    ocr_text: str = "",
     receipt_file: str = "",
     repayment_for: str = "",
     repayment_on: datetime | None = None,
@@ -128,7 +127,6 @@ def addExpense(
     rid = _printed_id(fields.get("receipt_id"))
     if not rid:
         rid = mint_receipt_id(store, f"{landmark}-{city}", when)
-    rid = _unique_id(rid, ocr_text)
     now = datetime.now(timezone.utc)
     row = {
         "_id": rid,
@@ -156,22 +154,42 @@ def addExpense(
         row["receipt_file"] = receipt_file
         if repayment_for:
             row.update(repayment_for=repayment_for, repayment_on=repayment_on or when)
+    return {"ok": True, "expense": row}
+
+
+def addExpense(
+    device_id: str,
+    fields: dict[str, Any],
+    *,
+    lent: bool = False,
+    ocr_text: str = "",
+    receipt_file: str = "",
+    repayment_for: str = "",
+    repayment_on: datetime | None = None,
+) -> dict[str, Any]:
+    prepared = prepare_expense(device_id, fields, lent=lent, receipt_file=receipt_file,
+                               repayment_for=repayment_for, repayment_on=repayment_on)
+    if not prepared.get("ok"):
+        return prepared
+    row = prepared["expense"]
+    rid = _unique_id(row["receipt_id"], ocr_text)
+    row["_id"] = row["receipt_id"] = rid
     handle = persist.db_handle()
     if handle is not None:
         made = database.createEntry(handle, database.EXPENSE_COLLECTION_NAME, dict(row))
         if made.get("ok"):
-            return {"ok": True, "id": rid, "expense": _public(row)}
+            return {"ok": True, "id": rid, "expense": public_expense(row)}
         if str(made.get("error") or "") == "exists":
             rid = _unique_id(f"{rid}-{_short_hash(ocr_text or rid)}", ocr_text)
             row["_id"] = rid
             row["receipt_id"] = rid
             made = database.createEntry(handle, database.EXPENSE_COLLECTION_NAME, dict(row))
             if made.get("ok"):
-                return {"ok": True, "id": rid, "expense": _public(row)}
+                return {"ok": True, "id": rid, "expense": public_expense(row)}
         persist_queue.put(database.EXPENSE_COLLECTION_NAME, rid, dict(row))
-        return {"ok": True, "id": rid, "queued": True, "expense": _public(row)}
+        return {"ok": True, "id": rid, "queued": True, "expense": public_expense(row)}
     persist_queue.put(database.EXPENSE_COLLECTION_NAME, rid, dict(row))
-    return {"ok": True, "id": rid, "queued": True, "expense": _public(row)}
+    return {"ok": True, "id": rid, "queued": True, "expense": public_expense(row)}
 
 
 def addLentEntry(device_id: str, fields: dict[str, Any], *, ocr_text: str = "", receipt_file: str = "") -> dict[str, Any]:
@@ -241,6 +259,43 @@ def receipt_file_entry(name: str) -> dict | None:
         return handle["db"][database.EXPENSE_COLLECTION_NAME].find_one(
             {"server_id": sid, "receipt_file": name}, {"_id": 1, "repayment_for": 1, "repayment_on": 1})
     return None
+
+
+class ReceiptSyncConflict(ValueError):
+    def __init__(self, message, *, partial=False):
+        super().__init__(message)
+        self.partial = partial
+
+
+def sync_receipt_draft(draft: dict, handle) -> None:
+    """Commit a reviewed draft directly to Mongo. Replays use the same unique ID."""
+    row = dict(draft)
+    row.pop("id", None)
+    row["created"] = datetime.now(timezone.utc)
+    for key in ("time", "purchase_time", "repayment_on"):
+        if key in row:
+            row[key] = database._as_time(row[key])
+    collection = handle["db"][database.EXPENSE_COLLECTION_NAME]
+    loan = row.get("repayment_for")
+    loan_key = {"_id": loan, "server_id": row["server_id"], "lent_flag": True}
+    if loan:
+        current = collection.find_one(loan_key)
+        if not current or (current.get("lent_returned_date") and current.get("return_transaction_id") != row["_id"]):
+            partial = bool(collection.find_one({"_id": row["_id"], "receipt_file": row["receipt_file"]}, {"_id": 1}))
+            raise ReceiptSyncConflict("The matched loan is not open in MongoDB. Review that loan before syncing this receipt.",
+                                      partial=partial)
+    try:
+        collection.insert_one(row)
+    except DuplicateKeyError:
+        if not collection.find_one({"_id": row["_id"], "receipt_file": row["receipt_file"], "server_id": row["server_id"]}):
+            raise ReceiptSyncConflict("This receipt conflicts with another ledger entry.") from None
+    if loan:
+        result = collection.update_one(
+            {**loan_key, "$or": [{"lent_returned_date": None}, {"return_transaction_id": row["_id"]}]},
+            {"$set": {"lent_returned_date": row["repayment_on"], "return_transaction_id": row["_id"]}},
+        )
+        if not result.matched_count:
+            raise ReceiptSyncConflict("The receipt was saved, but the matched loan changed during sync.", partial=True)
 
 
 def resume_receipt_return(slip: dict, device_id: str) -> dict:
@@ -459,14 +514,14 @@ def _append(rows: list[dict[str, Any]], seen: set[str], row: dict[str, Any]) -> 
     if not rid or rid in seen:
         return
     seen.add(rid)
-    rows.append(_public(row))
+    rows.append(public_expense(row))
 
 
-def _public(row: dict[str, Any]) -> dict[str, Any]:
+def public_expense(row: dict[str, Any]) -> dict[str, Any]:
     out = dict(row)
     out["id"] = str(out.get("_id") or out.get("receipt_id") or "")
     out["receipt_id"] = str(out.get("receipt_id") or out["id"])
-    for key in ("time", "created", "purchase_time", "lent_returned_date"):
+    for key in ("time", "created", "purchase_time", "lent_returned_date", "repayment_on"):
         stamp = out.get(key)
         parsed = database._as_time(stamp) if stamp not in (None, "") else None
         if parsed is not None:

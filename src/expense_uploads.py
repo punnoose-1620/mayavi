@@ -98,5 +98,14 @@ def stored_uploads(folder):
         status = state.get("status", "unprocessed")
         if status != "recorded":
             row.update(status=status, error=state.get("error", ""))
+        if status == "running":
+            try:
+                started = datetime.fromisoformat(state.get("started_at") or "")
+                elapsed = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
+            except (TypeError, ValueError):
+                elapsed = 0
+            row.update(stage=state.get("stage", ""), model=state.get("model", ""), elapsedSeconds=elapsed)
+        elif status in {"ready", "syncing"}:
+            row.update(model=state.get("model", ""), elapsedSeconds=state.get("elapsed_seconds", 0))
         rows.append(row)
     return sorted(rows, key=lambda row: (row["addedAt"], row["name"]), reverse=True)

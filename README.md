@@ -34,7 +34,11 @@ Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.
 
 Open **Career** from chat or visit `/career`. Save your background in **Profile**, then save the roles, locations, level, and sources you want to search. Career Search requires MongoDB, a local GGUF, and Chromium (`python -m pip install "playwright>=1.48"` then `python -m playwright install chromium`). The existing chat **Job application** checkbox still accepts a pasted description.
 
-The first search looks back 28 days; completed source scopes keep their own cutoff. When Work in Finland or Work in Sweden is configured, Mayavi queries those boards directly and saves and prepares their results before running general web search. The direct and web phases have separate cutoffs, and a web search failure doesn't remove direct results. Active board listings with no publication date can still be shown. Comma-separated lists of countries are searched separately; a location such as `Gothenburg, Sweden` stays together. Without configured sources, Mayavi tries official portals and then company career pages. For a role with fewer than ten new discoveries, it can widen to land-border countries and related roles.
+The first search looks back 28 days; completed source scopes keep their own cutoff. When Work in Finland or Work in Sweden is configured, Mayavi queries those boards directly and screens and prepares relevant postings before running general web search. The direct and web phases have separate cutoffs, and a web search failure doesn't remove direct results. Active board listings with no publication date can still be shown. Comma-separated lists of countries are searched separately; a location such as `Gothenburg, Sweden` stays together. Without configured sources, Mayavi tries official portals and then company career pages.
+
+Role interests are search hints, not exact title filters. Mayavi reads the employer’s posting in its original language and adds it to **Found** only if the responsibilities match one of those interests. Each new result shows why it was included and a separate, advisory profile fit. Mayavi does not widen to other countries or roles just to fill a quota. Existing saved postings are unchanged.
+
+Use **Stop Discovery** during a running search to cancel it. Jobs already saved stay available, and a stopped run does not advance search cutoffs.
 
 Job cards show the discovery domain and the application domain separately. Mayavi follows public redirects and explicit Apply links during preparation; if it cannot identify a destination, the card says so. Use **Rebuild** to resolve application destinations on older jobs. Job preparation uses the saved profile to generate PDFs and advisory match details. Each status loads in 25-job pages.
 
@@ -50,7 +54,11 @@ If a supported application site temporarily refuses a request before submission,
 
 Open **Expenses** from the chat header or visit `/expenses`. The page uses this Mayavi host's existing MongoDB expense records and includes its pending offline ledger entries. **All Expenses** shows the newest 25 at a time; **Monthly Expenses** and **Annual Expenses** group by the server's local calendar. The overview includes the entire ledger, with average and median per purchase, active month, or active year for the selected view. Loans don't count toward spending, and currencies stay separate. If MongoDB is unavailable, the page labels local-only values as incomplete.
 
-**Added** shows original files and their upload dates. The server assigns a unique filename and stores the unchanged bytes under `MAYAVI_DATA_DIR/expenses-uploads` (`runtime/state/expenses-uploads` by default). OCR and expense extraction run in the background when the shared model is free; pending receipts survive a restart. If processing fails, use **Retry** on the saved receipt. Originals and retry state stay on disk; MongoDB stores the ledger entry and filename, not the image. Expenses don't write to chat history.
+**Added** shows original files and their upload dates. The server assigns a unique filename and stores the unchanged bytes under `MAYAVI_DATA_DIR/expenses-uploads` (`runtime/state/expenses-uploads` by default). OCR and expense extraction run in the background when the shared model is free. While a receipt is processing, Added shows the current stage, model or OCR engine, and elapsed time. Pending work and drafts survive a restart.
+
+Open a ready receipt to preview its draft. Use **Re-build** to process the same original with correction notes, or **Sync to DB** to confirm the draft and add it to MongoDB. Until then, it is not counted in the ledger or statistics. If processing fails, use **Retry** on the saved receipt. Originals and drafts stay on disk; MongoDB stores the confirmed entry and filename, not the image. Expenses don't write to chat history.
+
+**Retry** and **Re-build** become available again when a receipt model fits the server's available RAM. New uploads are saved immediately and wait in the queue until a model fits. You can still review drafts and sync approved entries while those controls are disabled. **Start Search** on the Career page also waits for enough RAM for a search model.
 
 For a dummy-data-only preview, run `python scripts/preview_expenses.py` and open [Expenses on localhost](http://127.0.0.1:8767/expenses). Its uploads are stored separately under `runtime/state/expenses-preview-uploads` (override with `--uploads-dir`) and aren't processed.
 
@@ -480,6 +488,8 @@ Pytest uses a temp tree (no real GGUF load, no browser OAuth, and a throwaway co
 Those 136 tests are **not** a live chat log. Session tests inject `stub_generate` (they echo `intent`). Other tests print the tool call and JSON result. For a real model answer, use `python main.py "..."` or the `.bat` scripts above.
 
 Live bats live under `tests/` (gitignored with the rest of that folder). They call `main.py` with unbuffered output.
+
+Career tests use `mongomock` by default. To run them against a real local MongoDB, set `MAYAVI_TEST_LOCAL_MONGO` to its loopback URI (for example `mongodb://127.0.0.1:27017`) and run `python -m pytest tests/test_career_search.py`. The tests use disposable databases. Set `MAYAVI_TEST_CAREER_MODEL=1` to also run the multilingual screening smoke test with an installed GGUF.
 
 ### Live scenario suite
 

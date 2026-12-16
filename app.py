@@ -86,9 +86,11 @@ class _ModelTask:
 
 
 _MODEL_TASK = _ModelTask()
-_CAREER = career_search.CareerSearch(_MODEL_TASK, no_model=lambda: NO_MODEL)
+_CAREER = career_search.CareerSearch(_MODEL_TASK, no_model=lambda: NO_MODEL,
+                                     has_model_ram=lambda: _agent_ram_available("career"))
 _RECEIPTS = expense_receipts.ReceiptQueue(_MODEL_TASK, lambda: config.DATA_DIR / "expenses-uploads",
-                                         no_model=lambda: NO_MODEL)
+                                         no_model=lambda: NO_MODEL,
+                                         has_model_ram=lambda: _receipt_queue_can_start())
 _SESSION_LOCK = threading.Lock()
 _RESTART = False
 LOG_TYPES = ("audit", "chat", "process")
@@ -450,6 +452,27 @@ def _chat_capacity() -> str:
     if NO_MODEL or respond_or_route.RESIDENT.backend or models.loadable_models(include_loaded=False):
         return "ready"
     return "warm" if models.has_warm_model() else "unavailable"
+
+
+def _agent_ram_available(work: str) -> bool:
+    if NO_MODEL:
+        return False
+    if work == "receipt":
+        # OCR releases the shared model before the expense model is loaded.
+        return any(models.role_is_ready(role) for role in (models.load_manifest().get("roles") or {}))
+    reusable = (not _MODEL_TASK.kind and models.has_warm_model()
+                and models._available_ram() >= models.GENERATE_MIN_AVAILABLE)
+    return bool(models.loadable_models(include_loaded=reusable))
+
+
+def _receipt_queue_can_start() -> bool:
+    # Called with the model slot acquired; OCR would drop the cached GGUF anyway.
+    if _agent_ram_available("receipt"):
+        return True
+    if models.has_warm_model():
+        models.unloadModel()
+        return _agent_ram_available("receipt")
+    return False
 
 
 def log_completions_meta(*, ip: str, user_agent: str, path: str, ok: bool, reason: str) -> None:
@@ -2188,7 +2211,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError
                 except (ValueError, UnicodeDecodeError):
                     raise career_search.Problem("bad_json") from None
-                if action not in {"preferences", "search", "ignore", "rebuild", "apply", "answers"}:
+                if action not in {"preferences", "search", "stop-discovery", "ignore", "rebuild", "apply", "answers"}:
                     raise career_search.Problem("not_found", 404)
             found = self._resolve_tenant(qs, body, mint=action == "state" and not write)
             if not found:
@@ -2236,19 +2259,30 @@ class Handler(BaseHTTPRequestHandler):
     def _expense_request(self, action, qs, *, write=False) -> None:
         from pymongo.errors import PyMongoError
 
-        def send(code, **data):
+        def send(http_status, /, **data):
             try:
-                self._send_json(code, data, no_store=True)
+                self._send_json(http_status, data, no_store=True)
             except ConnectionError:
                 pass  # The browser can cancel when switching expense filters.
 
         if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return send(403, error="Open Expenses directly in Mayavi.")
-        if write and action not in {"receipts", "record", "retry"}:
+        if write and action not in {"receipts", "record", "retry", "rebuild", "sync"}:
             return send(404, error="Not found.")
         found = self._resolve_tenant(mint=not write and action == "ledger")
         if not found:
             return send(400, error="Open the Expenses page before making this request.")
+
+        def receipt_capacity():
+            if NO_MODEL:
+                return False, "Start Mayavi with a local model to process receipts."
+            if not _agent_ram_available("receipt"):
+                return False, "No receipt model fits the available RAM. Retry and Re-build will re-enable when one fits."
+            return True, ""
+
+        if not write and action == "capacity":
+            available, reason = receipt_capacity()
+            return send(200, available=available, reason=reason)
         folder = config.DATA_DIR / "expenses-uploads"
         if write:
             try:
@@ -2277,19 +2311,34 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= 16384:
                     raise ValueError
                 body = json.loads(self.rfile.read(size))
-                field = body.get("receipt" if action == "retry" else "note", "")
+                field = body.get("note" if action == "record" else "receipt", "")
                 if not isinstance(field, str) or not field.strip() or len(field) > 2000:
+                    raise ValueError
+                version = body.get("version", "")
+                corrections = body.get("corrections", "")
+                if not isinstance(version, str) or len(version) > 32 or (
+                    not isinstance(corrections, str) or len(corrections) > 2000
+                ):
                     raise ValueError
             except (ValueError, AttributeError):
                 return send(400, error="Invalid expense note or receipt.")
-            if action == "retry":
+            if action != "record":
                 try:
+                    if action == "sync":
+                        return send(200, status=_RECEIPTS.sync(field, version))
+                    available, reason = receipt_capacity()
+                    if not available:
+                        return send(503, error=reason, code="agent_ram_unavailable")
+                    if action == "rebuild":
+                        return send(202, status=_RECEIPTS.rebuild(field, found.id, version, corrections.strip()))
                     status = _RECEIPTS.retry(field, found.id)
+                except expense_receipts.ReviewError as exc:
+                    return send(exc.status, error=str(exc))
                 except OSError:
-                    return send(500, error="Could not queue the saved receipt.")
+                    return send(500, error="Could not update the receipt on disk. Try again.")
                 if status is None:
                     return send(404, error="Receipt not found.")
-                return send(200 if status == "recorded" else 202, status=status)
+                return send(202 if status in {"queued", "running"} else 200, status=status)
             if not _MODEL_TASK.acquire("expense"):
                 return send(409, error="The local model is busy. Try again when it finishes.")
             try:
@@ -2302,6 +2351,11 @@ class Handler(BaseHTTPRequestHandler):
                 return send(503, error="Could not check the expense ledger. Try again later.")
             finally:
                 _MODEL_TASK.release()
+        if action == "preview":
+            try:
+                return send(200, **_RECEIPTS.preview((qs.get("receipt") or [""])[0]))
+            except expense_receipts.ReviewError as exc:
+                return send(exc.status, error=str(exc))
         if action.startswith("receipts/"):
             name = action.removeprefix("receipts/")
             path = expense_uploads.receipt_file(folder, name)

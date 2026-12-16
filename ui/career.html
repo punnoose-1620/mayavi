@@ -34,6 +34,8 @@
     font: inherit; width: 100%; min-width: 0; }
   textarea { min-height: 64px; resize: vertical; }
   .search-row { min-height: 44px; margin-bottom: 12px; }
+  #stop-discovery:not(:disabled) { color: #ffd2d0; background: #42282c; border-color: #b16a71; }
+  #stop-discovery:hover:not(:disabled) { background: #60363d; }
   .filters { margin: 10px 0 18px; }
   .filters button[aria-pressed=true] { border-color: #a7d7fc; background: #284354; }
   .card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
@@ -82,7 +84,7 @@
     <summary>Search preferences</summary>
     <form id="preferences">
       <div class="fields">
-        <label>Preferred roles, one per line <textarea name="roles" placeholder="AI developer"></textarea></label>
+        <label>Role interests, one per line <textarea name="roles" placeholder="AI developer"></textarea></label>
         <label>Preferred locations, one per line <textarea name="locations" placeholder="Gothenburg, Sweden"></textarea></label>
         <label>Preferred level <input name="level" maxlength="80" placeholder="Mid-level"></label>
         <label>Source domains, one per line <textarea name="sources" placeholder="Leave blank to discover sources"></textarea></label>
@@ -93,8 +95,10 @@
   </details>
   <div class="row search-row">
     <button class="primary" id="start" disabled>Start Search</button>
+    <button id="stop-discovery" type="button" hidden>Stop Discovery</button>
     <span class="muted" id="search-time"></span>
   </div>
+  <p id="search-roles" class="muted" hidden></p>
   <div class="filters" id="filters" aria-label="Filter jobs by status"></div>
   <p id="requirement" class="warning" role="status"></p>
   <p id="notice" role="status"></p>
@@ -136,12 +140,14 @@
     invalid_source:"Enter valid public HTTPS source domains.",
     invalid_preferences:"Preferences are too long. Use up to 20 lines in each list.",
     local_model_required:"Start Mayavi with a local model for Career Search.",
-    search_already_running:"A search is already queued or running."
+    agent_ram_unavailable:"No Career Search model fits the available RAM. Start Search will re-enable when one fits.",
+    search_already_running:"A search is already active.",
+    search_no_longer_running:"That discovery run is no longer active."
   };
   const selected = new Set(["found", "queued"]);
   const pages = new Map(), generations = new Map(), pending = new Set(), filterButtons = new Map();
   const openManual = new Set(), manualData = new Map();
-  let state = null, questionJob = "", polling = false;
+  let state = null, questionJob = "", polling = false, startingSearch = false, requestingStop = false, stopRequestedAt = "";
   const form = $("preferences");
   function node(tag, text, cls) {
     const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el;
@@ -162,7 +168,11 @@
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
     });
     const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(messages[data.error] || "Career Search request failed.");
+    if (!res.ok || !data.ok) {
+      const error = new Error(messages[data.error] || "Career Search request failed.");
+      error.code = data.error;
+      throw error;
+    }
     return data;
   }
   function date(value, only = false) {
@@ -171,19 +181,30 @@
     }) : "";
   }
   function clock() {
-    const search = state?.search || {}, running = ["queued", "running"].includes(search.status);
+    const search = state?.search || {}, running = ["queued", "running", "stopping"].includes(search.status);
+    const stopping = search.status === "stopping" || (search.status === "running" && search.startedAt === stopRequestedAt);
     const start = $("start");
-    const stamp = search.status === "running" ? search.startedAt : search.queuedAt;
+    const stamp = search.status === "queued" ? search.queuedAt : search.startedAt;
     const s = stamp ? Math.max(0, Math.floor((Date.now() - Date.parse(stamp))/1000)) : 0;
-    start.textContent = running ? `${search.status === "queued" ? "Waiting · " : ""}${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m ${s%60}s` : "Start Search";
+    const prefix = stopping ? "Stopping · " : search.status === "queued" ? "Waiting · " : "";
+    start.textContent = running ? `${prefix}${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m ${s%60}s` : "Start Search";
     if (running) start.prepend(node("span", "", "spin"));
-    start.disabled = !state || running || !!state.missingProfile?.length || !!state.modelDisabled;
+    start.disabled = !state || startingSearch || running || !!state.missingProfile?.length ||
+      !!state.modelDisabled || state.agentRamAvailable === false;
+    $("stop-discovery").hidden = search.status !== "running" || stopping;
+    $("stop-discovery").disabled = requestingStop;
     $("search-time").textContent = running ? `${search.status === "queued" ? "Queued on" : "Search begun on"} ${date(stamp)}`
       : (search.lastCompletedAt ? `Last Search: ${date(search.lastCompletedAt)}` : "");
+    const roles = (running && state?.activeRoles?.length ? state.activeRoles : state?.preferences?.roles) || [];
+    $("search-roles").hidden = !roles.length;
+    $("search-roles").textContent = `${running ? "Searching for" : "Saved role interests"}: ${roles.join(" · ")}`;
     $("requirement").textContent = state?.missingProfile?.length
       ? "Complete your Profile: " + state.missingProfile.join(", ") + "."
-      : (state?.modelDisabled ? messages.local_model_required : "");
-    $("notice").textContent = running ? "" : (search.error || "");
+      : (state?.modelDisabled ? messages.local_model_required :
+        state?.agentRamAvailable === false ? messages.agent_ram_unavailable : "");
+    $("notice").textContent = stopping ? "Stopping discovery. Waiting for the current operation to finish."
+      : search.status === "stopped" ? "Discovery stopped. Jobs already saved are still available."
+      : running ? "" : (search.error || "");
   }
   async function load(status, next = false, refresh = false) {
     const page = pages.get(status);
@@ -313,11 +334,22 @@
     }
     left.append(sites);
     const stats = job.matchEvaluationParams || {};
-    if (Object.keys(stats).length) {
+    const assessment = job.roleAssessment;
+    if (assessment) {
+      const line = node("p");
+      line.append(node("strong", `Role match · ${assessment.interest}: `), document.createTextNode(assessment.reason));
+      left.append(line);
+    }
+    if (assessment || Object.keys(stats).length) {
       const details = node("details"), dl = node("dl");
       details.open = openMatches.has(job.key);
       details.addEventListener("toggle", () => { if (details.open) openMatches.add(job.key); else openMatches.delete(job.key); });
       details.append(node("summary", "Match details · advisory"));
+      if (assessment) {
+        const fit = {strong:"Strong", partial:"Partial", not_documented:"Not documented", uncertain:"Uncertain"}[assessment.profileFit];
+        dl.append(node("dt","Posting evidence"), node("dd",assessment.evidence),
+                  node("dt","Profile fit"), node("dd",[fit, assessment.profileNote].filter(Boolean).join(" — ")));
+      }
       for (const [key,label] of Object.entries(matches)) if (stats[key]) dl.append(node("dt",label),node("dd",stats[key]));
       details.append(dl); left.append(details);
     }
@@ -405,9 +437,27 @@
     catch (err) { $("error").textContent = err.message; }
   };
   $("start").onclick = async () => {
-    $("start").disabled = true; $("error").textContent = "";
-    try { await api("search",{}); await refresh(); } catch (e) { $("error").textContent = e.message; }
-    finally { clock(); }
+    if ($("start").disabled) return;
+    startingSearch = true; $("error").textContent = ""; clock();
+    try { await api("search",{}); await refresh(); }
+    catch (e) {
+      if (e.code === "agent_ram_unavailable" && state) state.agentRamAvailable = false;
+      else $("error").textContent = e.message;
+    } finally { startingSearch = false; clock(); }
+  };
+  $("stop-discovery").onclick = async () => {
+    if ($("stop-discovery").hidden || requestingStop) return;
+    const startedAt = state.search.startedAt;
+    requestingStop = true; $("error").textContent = ""; clock();
+    try {
+      await api("stop-discovery", {startedAt});
+      stopRequestedAt = startedAt;
+      clock();
+      await refresh();
+    } catch (e) {
+      if (e.code === "search_no_longer_running") await refresh().catch(() => {});
+      $("error").textContent = e.message;
+    } finally { requestingStop = false; clock(); }
   };
   refresh(true).catch(e => $("error").textContent = e.message);
   setInterval(clock,1000);

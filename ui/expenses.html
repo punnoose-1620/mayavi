@@ -114,6 +114,26 @@
   .detail-content ul { margin: 5px 0 0; padding-left: 18px; }
   .detail-content details { margin-top: 7px; border-top: 1px solid var(--line); padding-top: 6px; }
   .detail-content summary { cursor: pointer; color: var(--accent); padding-block: 4px; }
+  .receipt-status { display: flex; align-items: flex-start; gap: 8px; margin-top: 5px; }
+  .receipt-spinner {
+    display: inline-block; flex: none; width: 18px; height: 18px; margin-top: 2px;
+    border: 2px solid #536575; border-top-color: var(--accent); border-radius: 50%;
+    animation: receipt-spin 950ms linear infinite;
+  }
+  @keyframes receipt-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .receipt-spinner { animation: none; } }
+  .receipt-open { color: var(--accent); overflow-wrap: anywhere; }
+  #table[data-view=added] th:first-child { width: 70%; }
+  #table[data-view=added] th:last-child { width: 30%; }
+  dialog {
+    width: min(560px, calc(100vw - 24px)); max-height: 85dvh;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: inherit;
+    padding: 16px; overflow: auto; overflow-wrap: anywhere;
+  }
+  dialog::backdrop { background: #070a0dd1; }
+  dialog .actions { justify-content: flex-end; margin-top: 12px; }
+  dialog .detail-content, dialog p:not(:empty) { margin-top: 8px; }
+  #review-total { font-size: 1.25rem; }
   .pagination { margin-top: 12px; font-size: .9rem; }
   #empty { padding: 16px; }
   @media (max-width: 720px) {
@@ -186,6 +206,7 @@
   </nav>
   <p id="loading" class="muted" role="status" hidden>Loading…</p>
   <p id="partial" class="muted" role="status" hidden>MongoDB is unavailable. Showing only entries queued on this server; totals are incomplete.</p>
+  <p id="receipt-capacity" class="muted" role="status" hidden></p>
   <p id="error" class="error" role="alert"></p>
   <button id="retry" type="button" hidden>Try again</button>
   <section id="overview" class="panel" aria-labelledby="overview-heading" hidden>
@@ -210,6 +231,33 @@
     </div>
   </section>
 </main>
+<dialog id="receipt-review" aria-labelledby="review-title">
+  <h2 id="review-title">Review receipt</h2>
+  <p id="review-state" class="muted" role="status"></p>
+  <p id="review-total" class="amount" hidden></p>
+  <div id="review-details" class="detail-content" hidden></div>
+  <p id="review-error" class="error" role="alert"></p>
+  <p id="review-capacity" class="muted" role="status" hidden></p>
+  <div class="actions">
+    <button id="review-close" type="button" autofocus>Close</button>
+    <button id="review-rebuild" type="button" hidden>Re-build</button>
+    <button id="review-sync" class="primary" type="button" hidden>Sync to DB</button>
+  </div>
+</dialog>
+<dialog id="receipt-rebuild" aria-labelledby="rebuild-title">
+  <form id="rebuild-form">
+    <h2 id="rebuild-title">Re-build receipt</h2>
+    <p class="muted">Mayavi will process the original file again using your corrections.</p>
+    <label for="rebuild-note">What went wrong? <span class="muted">(optional)</span></label>
+    <textarea id="rebuild-note" rows="3" maxlength="2000" autofocus placeholder="For example: The total was 42.50 SEK, not 425.00."></textarea>
+    <p id="rebuild-error" class="error" role="alert"></p>
+    <p id="rebuild-capacity" class="muted" role="status" hidden></p>
+    <div class="actions">
+      <button id="rebuild-cancel" type="button">Cancel</button>
+      <button id="rebuild-submit" class="primary" type="submit">Re-build receipt</button>
+    </div>
+  </form>
+</dialog>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -231,6 +279,8 @@
   let view = "all", page = 1, generation = 0, pending, file = null, sending = false;
   let poll, lastAdded = "", watching = false;
   let report = [], currency = "", previewMode = null;
+  let review, reviewRequest = 0, reviewBusy = false, rebuildBusy = false;
+  let receiptCapacity, capacityRequest = 0, checkingCapacity = false;
 
   function money(amount, code) {
     if (!fmtMoney.has(code)) {
@@ -264,8 +314,172 @@
     const type = res.headers.get("content-type") || "";
     if (!type.includes("application/json")) throw new Error("The Expenses service is not available.");
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "The Expenses request failed.");
+    if (!res.ok) {
+      const error = new Error(data.error || "The Expenses request failed.");
+      error.code = data.code;
+      throw error;
+    }
     return data;
+  }
+
+  function post(path, body) {
+    return api(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  }
+
+  function elapsed(seconds) {
+    const total = Math.max(0, Math.floor(seconds || 0));
+    if (total < 60) return `${total}s`;
+    const minutes = Math.floor(total / 60);
+    return `${minutes}m ${String(total % 60).padStart(2, "0")}s`;
+  }
+
+  function updateElapsed() {
+    const now = performance.now();
+    for (const clock of document.querySelectorAll("[data-elapsed-start]")) {
+      clock.textContent = `${elapsed((now - Number(clock.dataset.elapsedStart)) / 1000)} elapsed`;
+    }
+  }
+
+  function showReceiptCapacity() {
+    const blocked = receiptCapacity?.available !== true;
+    const reason = receiptCapacity?.reason || "Checking whether a receipt model fits the available RAM…";
+    for (const button of document.querySelectorAll("[data-receipt-retry]")) {
+      button.disabled = blocked || button.dataset.submitting === "true";
+    }
+    for (const id of ["receipt-capacity", "review-capacity", "rebuild-capacity"]) {
+      const message = $(id);
+      if (message.textContent !== reason) message.textContent = reason;
+      message.hidden = !blocked || (id === "receipt-capacity" && (view !== "added" || previewMode !== false)) ||
+        (id === "review-capacity" && (!review || review.status === "syncing"));
+    }
+    $("rebuild-submit").disabled = rebuildBusy || blocked;
+    reviewActions();
+  }
+
+  async function checkReceiptCapacity() {
+    if (view !== "added" || previewMode !== false || checkingCapacity || document.hidden) return;
+    checkingCapacity = true;
+    const check = ++capacityRequest;
+    try {
+      const capacity = await api("capacity");
+      if (check === capacityRequest) receiptCapacity = capacity;
+    } catch {
+      if (check === capacityRequest) {
+        receiptCapacity = {available:false, reason:"Could not check receipt processing capacity. The page will check again."};
+      }
+    } finally {
+      checkingCapacity = false;
+      showReceiptCapacity();
+    }
+  }
+
+  function handleReceiptCapacityError(error) {
+    if (error.code !== "agent_ram_unavailable") return false;
+    ++capacityRequest;
+    receiptCapacity = {available:false, reason:error.message};
+    showReceiptCapacity();
+    return true;
+  }
+
+  function reviewActions() {
+    $("review-rebuild").hidden = !review || review.status === "syncing";
+    $("review-sync").hidden = !review;
+    $("review-close").disabled = $("review-sync").disabled = reviewBusy;
+    $("review-rebuild").disabled = reviewBusy || receiptCapacity?.available !== true;
+    $("review-sync").textContent = reviewBusy ? "Syncing…" : "Sync to DB";
+  }
+
+  async function openReview(name) {
+    const seq = ++reviewRequest;
+    review = null;
+    $("review-details").hidden = $("review-total").hidden = true;
+    $("review-state").textContent = "Loading receipt draft…";
+    $("review-error").textContent = "";
+    reviewActions();
+    if (!$("receipt-review").open) $("receipt-review").showModal();
+    try {
+      const draft = await api("preview?" + new URLSearchParams({receipt:name}));
+      if (seq !== reviewRequest || !$("receipt-review").open) return;
+      review = draft;
+      const row = review.entry;
+      const details = $("review-details");
+      details.replaceChildren();
+      const when = el("p", null, "muted");
+      when.append(purchaseStamp(row.purchaseTime), " · ", purchaseStamp(row.purchaseTime, true), ` · ${row.category}`);
+      details.append(when);
+      if (review.repaymentFor) {
+        const payment = el("p", `Repayment for loan ${review.repaymentFor}`);
+        if (review.repaymentOn) payment.append(" · ", timestamp(review.repaymentOn));
+        details.append(payment);
+      }
+      expenseDetails(row, details);
+      $("review-total").textContent = money(row.amount, row.currency);
+      details.hidden = $("review-total").hidden = false;
+      $("review-state").textContent = review.status === "syncing"
+        ? "The previous sync was not confirmed. Sync again to finish."
+        : `Draft only · not in MongoDB${review.model ? ` · ${review.model}` : ""} · ${elapsed(review.elapsedSeconds)}`;
+      showReceiptCapacity();
+    } catch (error) {
+      if (seq !== reviewRequest || !$("receipt-review").open) return;
+      $("review-state").textContent = "";
+      $("review-error").textContent = error.message;
+    }
+  }
+
+  $("review-close").addEventListener("click", () => $("receipt-review").close());
+  $("receipt-review").addEventListener("cancel", event => { if (reviewBusy) event.preventDefault(); });
+  $("review-rebuild").addEventListener("click", () => {
+    if (!review || $("review-rebuild").disabled) return;
+    $("rebuild-note").value = review.corrections;
+    $("rebuild-error").textContent = "";
+    $("receipt-rebuild").showModal();
+  });
+  $("rebuild-cancel").addEventListener("click", () => $("receipt-rebuild").close());
+  $("receipt-rebuild").addEventListener("cancel", event => { if (rebuildBusy) event.preventDefault(); });
+  $("rebuild-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!review || $("rebuild-submit").disabled) return;
+    rebuildBusy = true;
+    $("rebuild-error").textContent = "";
+    for (const id of ["rebuild-note", "rebuild-cancel", "rebuild-submit"]) $(id).disabled = true;
+    try {
+      await post("rebuild", {receipt:review.receipt, version:review.version, corrections:$("rebuild-note").value.trim()});
+      $("receipt-rebuild").close();
+      $("receipt-review").close();
+      showReceiptMessage("Re-build queued. The original file is unchanged.");
+      load("added", page);
+    } catch (error) {
+      if (!handleReceiptCapacityError(error)) $("rebuild-error").textContent = error.message;
+    } finally {
+      rebuildBusy = false;
+      for (const id of ["rebuild-note", "rebuild-cancel"]) $(id).disabled = false;
+      showReceiptCapacity();
+    }
+  });
+  $("review-sync").addEventListener("click", async () => {
+    if (!review || reviewBusy) return;
+    const name = review.receipt;
+    reviewBusy = true;
+    reviewActions();
+    $("review-error").textContent = "";
+    try {
+      await post("sync", {receipt:name, version:review.version});
+      $("receipt-review").close();
+      showReceiptMessage("Receipt synced to MongoDB.");
+      load("added", page);
+    } catch (error) {
+      await openReview(name);
+      $("review-error").textContent = error.message;
+    } finally {
+      reviewBusy = false;
+      reviewActions();
+    }
+  });
+
+  function showReceiptMessage(text, error = false) {
+    const message = $("upload-message");
+    message.textContent = text;
+    message.classList.toggle("error", error);
   }
 
   function renderStats() {
@@ -365,34 +579,60 @@
       const when = el("td");
       when.append(timestamp(row.addedAt), " · ", timestamp(row.addedAt, clock));
       const fileCell = el("td");
-      if (row.download) {
+      if (!previewMode && (row.status === "ready" || row.status === "syncing")) {
+        const open = el("button", row.name, "disclosure receipt-open");
+        open.type = "button";
+        open.setAttribute("aria-label", `Preview receipt ${row.name}`);
+        open.addEventListener("click", () => openReview(row.name));
+        fileCell.append(open);
+        tr.className = "expandable";
+        tr.addEventListener("click", event => { if (!event.target.closest("button, a")) open.click(); });
+      } else if (row.download) {
         const link = el("a", row.name);
         link.href = row.download;
         link.download = row.name;
         fileCell.append(link);
       } else fileCell.textContent = row.name;
       if (!previewMode && row.status) {
-        const status = {queued:"Queued — waiting for the model", running:"Reading receipt",
+        const status = {queued:"Queued — waiting for the model",
+                        ready:"Ready to review · not synced", syncing:"Sync not confirmed · open to retry",
                         failed:row.error || "Receipt processing failed.", unprocessed:"Receipt not yet recorded."}[row.status];
         if (status) fileCell.append(el("span", status, `detail-line ${row.status === "failed" ? "error" : "muted"}`));
+        if (row.status === "running") {
+          const progress = el("div", null, "receipt-status");
+          const circle = el("span", null, "receipt-spinner");
+          circle.setAttribute("role", "progressbar");
+          circle.setAttribute("aria-label", "Receipt processing");
+          const text = el("div");
+          const stage = el("span", row.stage || "Processing receipt", "detail-line");
+          stage.setAttribute("role", "status");
+          const timer = el("span", `${elapsed(row.elapsedSeconds)} elapsed`, "detail-line");
+          timer.dataset.elapsedStart = performance.now() - 1000 * (row.elapsedSeconds || 0);
+          text.append(stage, el("span", `Model: ${row.model || "Selecting model…"}`, "detail-line"), timer);
+          progress.append(circle, text);
+          fileCell.append(progress);
+        }
         if (row.status === "failed" || row.status === "unprocessed") {
           const retry = el("button", row.status === "failed" ? "Retry" : "Read receipt");
           retry.type = "button";
+          retry.dataset.receiptRetry = "";
+          retry.disabled = receiptCapacity?.available !== true;
           retry.setAttribute("aria-label", `${retry.textContent} ${row.name}`);
           retry.addEventListener("click", async () => {
+            if (retry.disabled) return;
+            retry.dataset.submitting = "true";
             retry.disabled = true;
-            const message = $("upload-message");
-            message.classList.remove("error");
             try {
-              const {status} = await api("retry", {
-                method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({receipt:row.name})
-              });
-              message.textContent = status === "recorded" ? "Receipt already recorded." : "Saved receipt queued for processing.";
+              const {status} = await post("retry", {receipt:row.name});
+              showReceiptMessage(status === "recorded" ? "Receipt already synced." :
+                status === "ready" ? "Receipt is ready to preview." :
+                status === "syncing" ? "Open the saved receipt to retry syncing." : "Saved receipt queued for processing.");
               if (view === "added") load("added", page);
             } catch (error) {
-              message.textContent = error.message;
-              message.classList.add("error");
-              retry.disabled = false;
+              if (!handleReceiptCapacityError(error)) showReceiptMessage(error.message, true);
+            } finally {
+              delete retry.dataset.submitting;
+              showReceiptCapacity();
             }
           });
           fileCell.append(retry);
@@ -486,6 +726,7 @@
     pending = new AbortController();
     const changed = nextView !== view;
     view = nextView; page = nextPage;
+    showReceiptCapacity();
     for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.view === view));
     if (changed) {
       $("overview").hidden = true;
@@ -502,6 +743,7 @@
       const data = await api("ledger?" + new URLSearchParams({view, page}), {signal:pending.signal});
       if (stamp !== generation) return;
       previewMode = Boolean(data.preview);
+      if (view === "added" && (changed || !receiptCapacity)) checkReceiptCapacity();
       $("preview").hidden = !previewMode;
       $("brand").hidden = !previewMode;
       $("chat").hidden = previewMode;
@@ -514,7 +756,8 @@
       $("partial").hidden = data.complete !== false && summary.complete !== false;
       if (view === "added") {
         watching = data.rows.some(row => row.status === "queued" || row.status === "running");
-        const current = JSON.stringify(data);
+        // The local timer ticks independently; do not rebuild or move focus every second.
+        const current = JSON.stringify(data, (key, value) => key === "elapsedSeconds" ? undefined : value);
         if (quiet && current === lastAdded) return;
         lastAdded = current;
       }
@@ -604,6 +847,8 @@
   $("next").addEventListener("click", () => load(view, page + 1));
   $("retry").addEventListener("click", () => load());
   $("currency").addEventListener("change", event => { currency = event.target.value; renderStats(); $("currency").focus(); });
+  setInterval(updateElapsed, 500);
+  setInterval(checkReceiptCapacity, 4000);
   load();
 })();
 </script>

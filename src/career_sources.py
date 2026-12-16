@@ -168,7 +168,7 @@ def _board_city(location, code):
     return {"gothenburg": "goteborg", "helsingfors": "helsinki", "abo": "turku"}.get(city, city)
 
 
-def discover_direct(role, location, level, host, cutoff):
+def discover_direct(role, location, level, host, cutoff, *, check=lambda: None):
     """Search a supported board through its public UI/API, without web-search fallback."""
     if host not in _DIRECT_COUNTRIES:
         return
@@ -178,7 +178,7 @@ def discover_direct(role, location, level, host, cutoff):
         return
     city = _board_city(location, country)
     keyword = f"{role} {level}".strip()
-    feed = _finland_jobs(keyword) if host == _FINLAND else _sweden_jobs(keyword)
+    feed = _finland_jobs(keyword, check=check) if host == _FINLAND else _sweden_jobs(keyword, check=check)
     for row in feed:
         places = row.pop("places")
         if city and city not in places:
@@ -188,9 +188,10 @@ def discover_direct(role, location, level, host, cutoff):
         yield {**row, "sourceDomain": host, "discoveryMethod": "direct"}
 
 
-def _finland_jobs(keyword):
+def _finland_jobs(keyword, *, check):
     seen = set()
     for page in range(1, 13):
+        check()
         response = _board_response(_FINLAND, "/api/jobs/", {"query": keyword, "limit": 50, "page": page})
         try:
             body = response.json()
@@ -244,10 +245,11 @@ class _SwedenResults(HTMLParser):
                 self.cards.append((attr.get("href") or "", data))
 
 
-def _sweden_jobs(keyword):
+def _sweden_jobs(keyword, *, check):
     seen = set()
     shown = 0
     while True:
+        check()
         params = {"s": keyword}
         if shown:
             params["shown"] = shown
@@ -280,14 +282,17 @@ def _sweden_jobs(keyword):
         shown = int(value)
 
 
-def discover(role: str, location: str, level: str, domain: str, cutoff: str):
+def discover(role: str, location: str, level: str, domain: str, cutoff: str, *, check=lambda: None):
     """Search one scope; a failed page never advances that scope's watermark."""
     host_query = f"site:{domain}" if domain else "company careers jobs"
     clean = lambda text: re.sub(r'[\"\\\r\n]', " ", text)
-    query = f'after:{cutoff[:10]} {host_query} "{clean(role)[:65]}" "{clean(location)[:50]}" {clean(level)[:30]}'
+    # Role words are discovery hints. Quoting them as a phrase excludes
+    # postings that describe equivalent work under a different title.
+    query = f'after:{cutoff[:10]} {host_query} {clean(role)[:65]} "{clean(location)[:50]}" {clean(level)[:30]}'
     seen = set()
     start = 1
     while True:
+        check()
         result = search.webSearch(query, num=10, start=start)
         if not result.get("ok"):
             raise RuntimeError("Search provider unavailable")
@@ -454,7 +459,7 @@ class Browser:
             context.close()
             raise
 
-    def listing(self, url: str) -> dict:
+    def listing(self, url: str, *, resolve_application=True) -> dict:
         context, page, status = self.open(url)
         try:
             landing = self.navigation_url
@@ -473,8 +478,11 @@ class Browser:
             if re.search(r"\b(?:this (?:job|position|posting) (?:is no longer available|has been closed|has expired)|"
                          r"this job is no longer accepting applications)\b", text, re.I):
                 return {**metadata, "closed": True}
-            if not schema and not re.search(r"\b(?:responsibilities|qualifications|job description|"
-                                            r"about the role|what you.ll do|apply now)\b", text, re.I):
+            if not schema and not re.search(
+                r"\b(?:responsibilities|qualifications|job description|about the role|what you.ll do|apply now|"
+                r"arbetsuppgifter|kvalifikationer|om rollen|ansök nu|työtehtävät|tehtävän kuvaus|hae nyt|"
+                r"arbeidsoppgaver|om stillingen|søk nå|arbejdsopgaver|om jobbet|søg nu)\b", text, re.I,
+            ):
                 raise ValueError("Search result could not be verified as a job posting.")
             description = plain(schema.get("description", "")) if schema else text
             if len(description.strip()) < 100:
@@ -492,12 +500,22 @@ class Browser:
                 "lastDate": date(end) or visible_date(text, r"(?:apply by|closing date|application deadline)") or None,
                 "sourceId": str(ident.get("value") or "")[:120] if isinstance(ident, dict) else "",
             }
+            if isinstance(schema.get("title"), str) and schema["title"].strip():
+                result["title"] = schema["title"].strip()[:240]
         finally:
             context.close()
+        # Keep Apply-link navigation out of screening. Only accepted postings need it.
+        result.update(_applicationLink=linked, _directApplication=direct)
+        return self.resolve_listing(result) if resolve_application else result
+
+    def resolve_listing(self, listing):
+        result = dict(listing)
+        linked, direct = result.pop("_applicationLink"), result.pop("_directApplication")
+        landing = result["listingUrl"]
         destination = ""
         if linked:
             destination = self.application_landing(linked, seen={landing})
-        elif linked is None and (direct or url_domain(landing) != metadata["sourceDomain"]):
+        elif linked is None and (direct or url_domain(landing) != result["sourceDomain"]):
             destination = landing
         result.update(applicationUrl=destination, applicationDomain=url_domain(destination),
                       applicationMethod=application_method(destination) if destination else None)
