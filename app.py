@@ -28,6 +28,7 @@ if str(_SRC) not in sys.path:
 
 import blackboard
 import career
+import career_search
 import config
 import expense
 import skills
@@ -80,6 +81,7 @@ class _ModelTask:
 
 
 _MODEL_TASK = _ModelTask()
+_CAREER = career_search.CareerSearch(_MODEL_TASK, no_model=lambda: NO_MODEL)
 _SESSION_LOCK = threading.Lock()
 _RESTART = False
 LOG_TYPES = ("audit", "chat", "process")
@@ -1076,12 +1078,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/profile":
             self._send_ui(PROFILE_FILE)
             return
+        if path == "/career":
+            self._send_ui(UI_FILE.with_name("career.html"))
+            return
+        if path.startswith("/career/api/"):
+            self._career_request(path.removeprefix("/career/api/"), qs)
+            return
         if path == "/read-profile":
             found = self._resolve_tenant(qs)
             if found is None:
                 self._send_json(400, {"ok": False, "error": "missing_device"})
                 return
-            self._send_json(200, {"ok": True, "device": found.id, "profile": career.read_resume(found.id)})
+            _, saved_profile = career_search.profile_for(found.id)
+            self._send_json(200, {"ok": True, "device": found.id, "profile": saved_profile})
             return
         if path == "/board":
             found = self._resolve_tenant(qs)
@@ -1127,6 +1136,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path.startswith("/career/api/"):
+            self._career_request(path.removeprefix("/career/api/"), {}, write=True)
+            return
         if path == "/profile":
             self._save_profile()
             return
@@ -2143,14 +2155,78 @@ class Handler(BaseHTTPRequestHandler):
         }
         self._send_json(200, payload)
 
+    def _career_request(self, action, qs, *, write=False) -> None:
+        from pymongo.errors import PyMongoError
+
+        try:
+            body = None
+            if write:
+                if (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() != "application/json":
+                    raise career_search.Problem("json_required", 415)
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 65536:
+                        raise ValueError
+                    body = json.loads(self.rfile.read(size))
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except (ValueError, UnicodeDecodeError):
+                    raise career_search.Problem("bad_json") from None
+                if action not in {"preferences", "search", "ignore", "rebuild", "apply", "answers"}:
+                    raise career_search.Problem("not_found", 404)
+            found = self._resolve_tenant(qs, body, mint=action == "state" and not write)
+            if not found:
+                raise career_search.Problem("missing_device")
+            owner, profile = career_search.profile_for(found.id)
+            if write:
+                _CAREER.change(owner, profile, action, body)
+                data = {}
+            elif action == "state":
+                data = _CAREER.state(owner, profile)
+            elif action == "jobs":
+                data = _CAREER.page(owner, (qs.get("status") or ["found"])[0], (qs.get("cursor") or [""])[0])
+            elif action == "manual-details":
+                data = _CAREER.manual_details(owner, profile, (qs.get("key") or [""])[0])
+            elif action == "browser-packet":
+                key = (qs.get("key") or [""])[0]
+                blob = json.dumps(_CAREER.browser_packet(owner, profile, key), ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(blob)))
+                self.send_header("Content-Disposition", 'attachment; filename="mayavi-autofill.json"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(blob)
+                return
+            elif action == "document":
+                key, kind = (qs.get("key") or [""])[0], (qs.get("kind") or [""])[0]
+                blob = _CAREER.document(owner, key, kind)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(len(blob)))
+                self.send_header("Content-Disposition", f'inline; filename="{kind}.pdf"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(blob)
+                return
+            else:
+                raise career_search.Problem("not_found", 404)
+            self._send_json(200, {"ok": True, **data}, no_store=True)
+        except career_search.Problem as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.code}, no_store=True)
+        except PyMongoError:
+            self._send_json(503, {"ok": False, "error": "career_database_unavailable"}, no_store=True)
+
     def _send_index(self) -> None:
         self._send_ui(UI_FILE)
 
-    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any], *, no_store: bool = False) -> None:
         blob = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(blob)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
         cookie = getattr(self, "_pending_cookie", None)
         if cookie:
             self.send_header("Set-Cookie", cookie)
@@ -2268,6 +2344,7 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
     career.bind_cloud(save=persist.save_profile, read=persist.read_profile)
     logger.add_listener(persist.write_audit)
     flags = health.start()
+    _CAREER.start()
     print(f"mongo: {'on' if flags.get('mongo') else 'off'}" + ("" if flags.get("mongo") else f" ({flags.get('mongo_reason') or 'unavailable'})"), flush=True)
     print(f"net: {'on' if flags.get('net') else 'off'}", flush=True)
     try:
@@ -2289,6 +2366,7 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
         return
     finally:
         httpd.server_close()
+        _CAREER.stop()
         # A Git-triggered exec does not run atexit handlers.
         respond_or_route.RESIDENT.release()
     if _RESTART:

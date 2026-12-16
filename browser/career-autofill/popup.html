@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Mayavi Career Autofill</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; width: 340px; padding: 12px; }
+    label { display: block; margin: 8px 0; }
+    button { margin: 4px 4px 4px 0; }
+    #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Career Autofill</h1>
+  <p>Open the application and sign in on the employer’s site if required. Load the autofill file downloaded from Mayavi.</p>
+  <label>Autofill file <input id="file" type="file" accept=".json,application/json"></label>
+  <p id="job"></p>
+  <label>First name <input id="first" autocomplete="off"></label>
+  <label>Last name <input id="last" autocomplete="off"></label>
+  <button id="fill" disabled>Fill current step</button>
+  <button id="resume" disabled>Attach résumé</button>
+  <button id="clear" disabled>Clear</button>
+  <p id="result" role="status"></p>
+  <p>Review every field and submit on the site. Mayavi never clicks Next or Submit in this companion.</p>
+  <script src="fill.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

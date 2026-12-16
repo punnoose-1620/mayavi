@@ -89,6 +89,10 @@ def save_resume(device_id: str, data: dict, *, merge: bool = False) -> dict:
         except Exception:
             saved = None
         if isinstance(saved, dict):
+            # Keep the contact entered on this device for Career Search's
+            # email + phone plan, independently of the shared chat profile.
+            if tenant.parse_device_id(device_id):
+                profiledoc.save_profile(resume_path(device_id), incoming)
             return profiledoc.normalize_profile(saved)
     path = resume_path(device_id)
     profiledoc.save_profile(path, incoming)

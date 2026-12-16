@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Career Search · Mayavi</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #111518; color: #eef2f5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(1050px, 100%); margin: auto; padding: 22px clamp(14px, 4vw, 36px) 60px; }
+  nav, .row, .actions, .filters, .links, #more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  nav { justify-content: space-between; }
+  h1 { font-size: clamp(29px, 5vw, 42px); margin: 20px 0 6px; }
+  p { line-height: 1.5; }
+  a { color: #a7d7fc; text-underline-offset: 3px; }
+  button, .link-button { font: inherit; border: 1px solid #48545e; border-radius: 8px; padding: 8px 13px;
+    background: #252e36; color: inherit; cursor: pointer; min-height: 40px; }
+  button:hover:not(:disabled), .link-button:hover { background: #354553; }
+  .link-button { display: inline-flex; align-items: center; text-decoration: none; }
+  button:disabled { background: #232529; color: #b6b9bf; border: 1px dashed #73777f; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid #a7d7fc; outline-offset: 3px; }
+  .primary { background: #a7d7fc; color: #142231; border-color: #a7d7fc; font-weight: 650; }
+  .primary:hover:not(:disabled), .link-button.primary:hover { background: #d3ebff; }
+  .muted, time { color: #bbc6cf; }
+  .warning { color: #ffce89; }
+  .problem { color: #ffaaa8; }
+  .panel { border: 1px solid #394550; border-radius: 12px; background: #1a2127; padding: 14px; margin: 18px 0; }
+  summary { cursor: pointer; font-weight: 650; }
+  form { margin-top: 12px; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+  label { display: grid; gap: 5px; }
+  input, textarea, select { background: #13191e; border: 1px solid #56616b; color: inherit; border-radius: 6px; padding: 8px;
+    font: inherit; width: 100%; min-width: 0; }
+  textarea { min-height: 64px; resize: vertical; }
+  .search-row { min-height: 44px; margin-bottom: 12px; }
+  .filters { margin: 10px 0 18px; }
+  .filters button[aria-pressed=true] { border-color: #a7d7fc; background: #284354; }
+  .card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
+    border: 1px solid #415363; border-inline-start: 5px solid #82c7f7; border-radius: 10px; background: #1b2731;
+    padding: 14px; margin: 10px 0; overflow-wrap: anywhere; }
+  .card[data-status=applied] { background: #142a21; border-inline-start-color: #68d19a; }
+  .card[data-status=ignored] { background: #2b2618; border-inline-start-color: #e4c15c; }
+  .card[data-status=failed], .card[data-status=interrupted] { background: #301f22; border-inline-start-color: #eb858a; }
+  .card[data-inactive=true] {
+    background: repeating-linear-gradient(135deg, #242527 0 8px, #2d2e31 8px 10px);
+    border: 1px dashed #85888d; border-inline-start: 5px solid #85888d;
+    color: #d3d5d9; }
+  .card[data-inactive=true] a { color: #d3d5d9; }
+  .card h2 { font-size: 19px; margin: 3px 0; }
+  .card p, .card details { margin: 7px 0; }
+  .card small { color: #bfcbd3; }
+  .job-sites { display: flex; flex-wrap: wrap; column-gap: 16px; row-gap: 3px; font-size: .88rem; color: #d3dee6; }
+  .job-sites strong { font-weight: 650; color: #bbc6cf; }
+  .card dl { display: grid; grid-template-columns: minmax(105px, 1fr) 3fr; gap: 7px; margin: 10px 0; }
+  dt { color: #c3d6e5; } dd { margin: 0; }
+  .manual-details { padding: 8px 10px; border: 1px solid #536474; border-radius: 6px; }
+  .manual-details dd { white-space: pre-wrap; }
+  #handoffs[hidden] { display: none; }
+  .actions { justify-content: flex-end; max-width: 290px; }
+  .stamp { text-align: center; display: grid; gap: 4px; }
+  .inactive-label {
+    display: inline-block; font-size: .75rem; font-weight: 700; padding: 3px 8px; border-radius: 4px;
+    background: #424449; color: #f0f1f3; border: 1px solid #73777f; }
+  dialog { width: min(540px, calc(100vw - 20px)); border: 1px solid #60707e; border-radius: 12px;
+    background: #1a2229; color: inherit; padding: 20px; }
+  dialog::backdrop { background: #000a; }
+  dialog label { margin-bottom: 10px; }
+  .spin { display: inline-block; vertical-align: middle; width: 1em; height: 1em; border: 2px solid currentColor;
+    border-right-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  @media (max-width: 620px) { .card { grid-template-columns: 1fr; } .actions { justify-content: flex-start; max-width: none; } }
+</style>
+</head>
+<body>
+<main>
+  <nav aria-label="Mayavi"><a href="/">← Chat</a><a href="/profile">Edit professional profile</a></nav>
+  <h1>Career Search</h1>
+  <p class="muted">Find postings, compare them with your profile, and review tailored documents before applying.</p>
+  <details class="panel" id="settings">
+    <summary>Search preferences</summary>
+    <form id="preferences">
+      <div class="fields">
+        <label>Preferred roles, one per line <textarea name="roles" placeholder="AI developer"></textarea></label>
+        <label>Preferred locations, one per line <textarea name="locations" placeholder="Gothenburg, Sweden"></textarea></label>
+        <label>Preferred level <input name="level" maxlength="80" placeholder="Mid-level"></label>
+        <label>Source domains, one per line <textarea name="sources" placeholder="Leave blank to discover sources"></textarea></label>
+        <label>Additional preferences <textarea name="additional" maxlength="3000" placeholder="Remote work, industries, or other priorities"></textarea></label>
+      </div>
+      <p><button>Save preferences</button></p>
+    </form>
+  </details>
+  <div class="row search-row">
+    <button class="primary" id="start" disabled>Start Search</button>
+    <span class="muted" id="search-time"></span>
+  </div>
+  <div class="filters" id="filters" aria-label="Filter jobs by status"></div>
+  <p id="requirement" class="warning" role="status"></p>
+  <p id="notice" role="status"></p>
+  <div id="handoffs" class="row" hidden></div>
+  <p id="error" class="problem" role="alert"></p>
+  <section id="jobs" aria-label="Job postings"></section>
+  <p id="empty" class="muted" hidden>No jobs in the selected statuses.</p>
+  <div id="more" aria-label="Load more jobs"></div>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title">Required application questions</h2>
+  <form id="answer-form">
+    <div id="questions"></div>
+    <p id="answer-error" class="problem" role="alert"></p>
+    <div class="row">
+      <button id="dialog-close" type="button">Cancel</button>
+      <button id="answer-save" class="primary">Save answers</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const names = {found:"Found", queued:"Queued / Waiting", applying:"Applying", applied:"Applied",
+    ignored:"Ignored", failed:"Failed", interrupted:"Interrupted", expired:"Expired"};
+  const matches = {skills:"Skill match", merits:"Merits match", resume:"Résumé match", overall:"Overall match",
+    language:"Language match", authorization:"Work authorization", domain:"Domain match"};
+  const messages = {
+    career_database_unavailable:"Career Search needs a reachable MongoDB connection.",
+    career_identity_required:"Save your email and phone in Profile first.",
+    incomplete_profile:"Complete the required fields in Profile before searching.",
+    roles_and_locations_required:"Save at least one role and location first.",
+    all_required_answers_needed:"Answer all the required questions before applying.",
+    verify_previous_submission:"Check the posting first to make sure your last attempt did not submit.",
+    job_busy_or_changed:"This job changed. Refresh its status and try again.",
+    review_current_documents:"Review the current résumé and cover letter before applying.",
+    manual_application_required:"Open the application site or posting to apply manually.",
+    application_retry_later:"This site requested a longer wait. Try again after the time shown on the card.",
+    invalid_source:"Enter valid public HTTPS source domains.",
+    invalid_preferences:"Preferences are too long. Use up to 20 lines in each list.",
+    local_model_required:"Start Mayavi with a local model for Career Search.",
+    search_already_running:"A search is already queued or running."
+  };
+  const selected = new Set(["found", "queued"]);
+  const pages = new Map(), generations = new Map(), pending = new Set(), filterButtons = new Map();
+  const openManual = new Set(), manualData = new Map();
+  let state = null, questionJob = "", polling = false;
+  const form = $("preferences");
+  function node(tag, text, cls) {
+    const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el;
+  }
+  function link(label, url, external = true) {
+    const a = node("a", label); a.href = url;
+    if (external) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+    return a;
+  }
+  function action(label, fn, disabled = false, primary = false, busy = false) {
+    const button = node("button", label, primary ? "primary" : ""); button.type = "button";
+    button.disabled = disabled; if (busy) button.prepend(node("span", "", "spin"));
+    button.addEventListener("click", fn);
+    return button;
+  }
+  async function api(route, body) {
+    const res = await fetch("/career/api/" + route, body === undefined ? {cache:"no-store"} : {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(messages[data.error] || "Career Search request failed.");
+    return data;
+  }
+  function date(value, only = false) {
+    return value ? new Date(value).toLocaleString(undefined, {
+      day:"numeric", month:"short", year:"numeric", ...(only ? {} : {hour:"2-digit", minute:"2-digit"})
+    }) : "";
+  }
+  function clock() {
+    const search = state?.search || {}, running = ["queued", "running"].includes(search.status);
+    const start = $("start");
+    const stamp = search.status === "running" ? search.startedAt : search.queuedAt;
+    const s = stamp ? Math.max(0, Math.floor((Date.now() - Date.parse(stamp))/1000)) : 0;
+    start.textContent = running ? `${search.status === "queued" ? "Waiting · " : ""}${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m ${s%60}s` : "Start Search";
+    if (running) start.prepend(node("span", "", "spin"));
+    start.disabled = !state || running || !!state.missingProfile?.length || !!state.modelDisabled;
+    $("search-time").textContent = running ? `${search.status === "queued" ? "Queued on" : "Search begun on"} ${date(stamp)}`
+      : (search.lastCompletedAt ? `Last Search: ${date(search.lastCompletedAt)}` : "");
+    $("requirement").textContent = state?.missingProfile?.length
+      ? "Complete your Profile: " + state.missingProfile.join(", ") + "."
+      : (state?.modelDisabled ? messages.local_model_required : "");
+    $("notice").textContent = running ? "" : (search.error || "");
+  }
+  async function load(status, next = false, refresh = false) {
+    const page = pages.get(status);
+    if (next && !page?.next) return;
+    const generation = (generations.get(status) || 0) + 1;
+    generations.set(status, generation);
+    const total = refresh ? (page?.count || 1) : 1;
+    let rows = next ? [...page.rows] : [], cursor = next ? page.next : "";
+    for (let i=0; i<total; i++) {
+      const data = await api("jobs?" + new URLSearchParams({status, cursor}));
+      if (!selected.has(status) || generations.get(status) !== generation) return;
+      rows.push(...data.jobs); cursor = data.next;
+      if (!cursor) break;
+    }
+    pages.set(status, {rows, next:cursor, count:next ? page.count + 1 : total});
+    render();
+  }
+  for (const [status, label] of Object.entries(names)) {
+    const button = action(label, async () => {
+      if (selected.delete(status)) {
+        generations.set(status, (generations.get(status) || 0) + 1);
+        pages.delete(status); button.setAttribute("aria-pressed", "false"); render();
+      } else {
+        selected.add(status); button.setAttribute("aria-pressed", "true");
+        try { await load(status); } catch (e) { $("error").textContent = e.message; }
+      }
+    });
+    button.setAttribute("aria-pressed", String(selected.has(status))); $("filters").append(button);
+    filterButtons.set(status, button);
+  }
+  async function change(route, job) {
+    if (pending.has(job.key)) return;
+    const verifiedNotSubmitted = route === "apply" && job.submissionUncertain
+      ? window.confirm("Have you verified on the job site that your previous application was not submitted?") : false;
+    if (route === "apply" && job.submissionUncertain && !verifiedNotSubmitted) return;
+    pending.add(job.key); render(); $("error").textContent = "";
+    try { await api(route, {key:job.key, version:job.version, verifiedNotSubmitted}); await refresh(); }
+    catch(e) { $("error").textContent = e.message; }
+    finally { pending.delete(job.key); render(); }
+  }
+  function questions(job) {
+    questionJob = job.key; $("questions").replaceChildren(); $("answer-error").textContent = "";
+    for (const q of job.missingQuestions) {
+      const label = node("label", q.label);
+      const field = node(q.options ? "select" : "textarea"); field.name = q.key; field.required = true;
+      if (q.options) {
+        if (q.multiple) {
+          field.multiple = true; field.size = Math.min(q.options.length, 6);
+        } else {
+          const prompt = node("option", "Select an answer"); prompt.value = ""; field.append(prompt);
+        }
+        for (const option of q.options) field.append(node("option", option));
+      } else field.maxLength = 2000;
+      label.append(field); $("questions").append(label);
+    }
+    $("dialog").showModal();
+  }
+  $("dialog-close").onclick = () => $("dialog").close();
+  $("answer-form").onsubmit = async e => {
+    e.preventDefault(); $("answer-save").disabled = true;
+    try {
+      const fields = [...$("questions").querySelectorAll("textarea, select")];
+      const answers = Object.fromEntries(fields.map(f => [f.name, f.multiple
+        ? [...f.selectedOptions].map(o => o.value) : f.value]));
+      await api("answers", {key:questionJob, answers});
+      manualData.delete(questionJob);
+      $("dialog").close(); await refresh();
+    } catch (err) { $("answer-error").textContent = err.message; }
+    finally { $("answer-save").disabled = false; }
+  };
+  function manualDetails(job) {
+    const details = node("details", "", "manual-details");
+    const body = node("div");
+    details.append(node("summary", "Manual application details"), body);
+    function show(data) {
+      const entries = node("dl");
+      for (const [label, value] of Object.entries(data.values)) entries.append(node("dt", label), node("dd", value));
+      for (const question of data.questions) entries.append(node("dt", question.label),
+        node("dd", [].concat(question.answer || []).join(", ") || "Answer not available · enter this yourself"));
+      body.replaceChildren();
+      if (data.submissionUncertain) body.append(node("p", "Verify whether your previous attempt was submitted before applying again.", "warning"));
+      if (entries.childElementCount) body.append(entries);
+      if (!data.questions.length) body.append(node("p", "No site-specific answers were captured. Check the posting for additional questions.", "muted"));
+    }
+    async function populate() {
+      body.textContent = "Loading saved values…";
+      try {
+        let cached = manualData.get(job.key);
+        if (cached?.version !== job.lastUpdated) {
+          cached = {version: job.lastUpdated, request: api("manual-details?" + new URLSearchParams({key:job.key}))};
+          manualData.set(job.key, cached);
+        }
+        show(await cached.request);
+      } catch (e) {
+        manualData.delete(job.key);
+        body.textContent = e.message;
+      }
+    }
+    details.open = openManual.has(job.key);
+    details.addEventListener("toggle", () => {
+      if (details.open) { openManual.add(job.key); populate(); }
+      else { openManual.delete(job.key); manualData.delete(job.key); }
+    });
+    return details;
+  }
+  function card(job) {
+    const el = node("article", "", "card"); el.dataset.status = job.status;
+    const left = node("div"), right = node("div", "", "actions");
+    const rebuilding = job.rebuildStatus === "running", applying = job.status === "applying";
+    const inactiveLabel = ({queued:"Waiting in queue", applying:"Application in progress", expired:"No longer accepting applications"})[job.status]
+      || (rebuilding ? "Rebuilding documents" : job.rebuildStatus === "queued" ? "Rebuild queued" : job.preparing ? "Preparing documents" : "");
+    if (inactiveLabel) el.dataset.inactive = "true";
+    const manual = job.websiteApplyUrl || job.manualApplication || job.applicationMethod !== "lever";
+    const waitForSite = Date.parse(job.retryAfter) > Date.now();
+    const locked = rebuilding || applying || job.rebuildStatus === "queued" || job.preparing || pending.has(job.key);
+    left.append(node("small", `${job.id} · ${names[job.status]} · ${job.attemptCount || 0} application attempts`),
+      node("h2", job.title));
+    if (inactiveLabel) left.append(node("span", inactiveLabel, "inactive-label"));
+    if (job.postedDate || job.lastDate) left.append(node("p", [
+      job.postedDate && `Posted ${date(job.postedDate,true)}`, job.lastDate && `Deadline ${date(job.lastDate,true)}`
+    ].filter(Boolean).join(" · "), "muted"));
+    const sites = node("p", "", "job-sites");
+    for (const [label, domain] of [["Found on", job.sourceDomain], ["Application site", job.applicationDomain]]) {
+      const item = node("span");
+      item.append(node("strong", label + ": "), document.createTextNode(domain || "Not identified"));
+      sites.append(item);
+    }
+    left.append(sites);
+    const stats = job.matchEvaluationParams || {};
+    if (Object.keys(stats).length) {
+      const details = node("details"), dl = node("dl");
+      details.open = openMatches.has(job.key);
+      details.addEventListener("toggle", () => { if (details.open) openMatches.add(job.key); else openMatches.delete(job.key); });
+      details.append(node("summary", "Match details · advisory"));
+      for (const [key,label] of Object.entries(matches)) if (stats[key]) dl.append(node("dt",label),node("dd",stats[key]));
+      details.append(dl); left.append(details);
+    }
+    const links = node("div", "", "links");
+    if (job.hasDocuments) for (const [kind,label] of [["resume","Résumé"],["coverLetter","Cover Letter"]])
+      links.append(link(label, "/career/api/document?" + new URLSearchParams({key:job.key,kind})));
+    if (String(job.url).startsWith("https://")) links.append(link("Open posting", job.url));
+    if (job.status !== "expired" && !job.websiteApplyUrl && job.applicationUrl !== job.url && String(job.applicationUrl).startsWith("https://"))
+      links.append(link("Open application site", job.applicationUrl));
+    if (job.browserAutofill && !locked) {
+      const packet = link("Download autofill file", "/career/api/browser-packet?" + new URLSearchParams({key:job.key}), false);
+      packet.download = "mayavi-autofill.json";
+      links.append(packet);
+    }
+    left.append(links);
+    for (const text of [job.error, job.rebuildError, job.preparationError]) if (text) left.append(node("p",text,"problem"));
+    if (waitForSite) left.append(node("p", `Try again after ${date(job.retryAfter)}.`, "warning"));
+    if (["found","failed","interrupted"].includes(job.status) && (manual || job.manualHandoff || job.submissionUncertain))
+      left.append(manualDetails(job));
+    if (job.missingQuestions?.length) left.append(action("Answer required questions", () => questions(job),
+      locked || job.status === "queued" || ["applied","ignored","expired"].includes(job.status)));
+    if (job.status === "queued") right.append(node("span",`Queued · #${job.queuePosition}`,"stamp"));
+    else if (["applied","ignored","expired"].includes(job.status)) {
+      const stamp = node("span", "", "stamp"); stamp.append(node("strong",names[job.status]+" on"),
+        node("time",date(job[job.status+"At"],job.status === "expired")));
+      right.append(stamp);
+    } else {
+      right.append(action("Ignore",() => change("ignore",job),locked),
+        action(rebuilding ? "Rebuilding" : "Rebuild",() => change("rebuild",job),locked,false,rebuilding));
+      if (job.websiteApplyUrl) {
+        const website = link("Apply on Website", job.websiteApplyUrl);
+        website.className = "link-button primary";
+        right.append(website);
+      } else {
+        right.append(action(applying ? "Applying" : job.manualHandoff && !manual && !job.botRejections ? "Try again" : "Apply",
+          () => change("apply",job), locked || !job.hasDocuments || !!job.missingQuestions?.length || manual || waitForSite,true,applying));
+      }
+      if (job.hasDocuments && manual && !applying && !job.websiteApplyUrl)
+        right.append(node("small",job.browserAutofill
+          ? "Fill with Mayavi’s Chromium companion, then review and submit on the site"
+          : "Apply on the posting · this site is manual"));
+    }
+    el.append(left,right); return el;
+  }
+  const openMatches = new Set();
+  function render() {
+    const handoffs = $("handoffs");
+    handoffs.replaceChildren();
+    if (state?.manualHandoffCount) {
+      handoffs.append(node("span", `${state.manualHandoffCount} application(s) need manual action.`, "warning"));
+      if (!selected.has("failed")) handoffs.append(action("Show failed applications", () => filterButtons.get("failed").click()));
+    }
+    handoffs.hidden = !state?.manualHandoffCount;
+    const jobs = new Map();
+    for (const status of selected) for (const job of pages.get(status)?.rows || []) {
+      const existing = jobs.get(job.key);
+      if (!existing || job.lastUpdated >= existing.lastUpdated) jobs.set(job.key, job);
+    }
+    const all = [...jobs.values()].sort((a,b) => (b.postedDate || b.foundDate).localeCompare(a.postedDate || a.foundDate));
+    $("jobs").replaceChildren(...all.map(card));
+    $("empty").hidden = !state || all.length > 0;
+    $("more").replaceChildren(...[...selected].filter(s => pages.get(s)?.next).map(s =>
+      action("Load more · "+names[s], () => load(s,true).catch(e => $("error").textContent=e.message))));
+  }
+  async function refresh(initial = false) {
+    if (polling) return;
+    polling = true;
+    try {
+      state = await api("state"); clock();
+      if (initial) {
+        for (const key of ["roles", "locations", "sources", "level", "additional"]) {
+          const value = state.preferences[key];
+          form.elements[key].value = Array.isArray(value) ? value.join("\n") : (value || "");
+        }
+        $("settings").open = !state.preferences.roles?.length;
+      }
+      await Promise.all([...selected].map(status => load(status,false,true)));
+    } finally { polling = false; render(); }
+  }
+  form.onsubmit = async e => {
+    e.preventDefault(); $("error").textContent = "";
+    const values = Object.fromEntries(new FormData(form));
+    for (const key of ["roles","locations","sources"]) values[key] = values[key].split("\n").map(x=>x.trim()).filter(Boolean);
+    try { await api("preferences",values); await refresh(); $("settings").open = false; }
+    catch (err) { $("error").textContent = err.message; }
+  };
+  $("start").onclick = async () => {
+    $("start").disabled = true; $("error").textContent = "";
+    try { await api("search",{}); await refresh(); } catch (e) { $("error").textContent = e.message; }
+    finally { clock(); }
+  };
+  refresh(true).catch(e => $("error").textContent = e.message);
+  setInterval(clock,1000);
+  setInterval(() => { if (!document.hidden) refresh(!state).catch(e => $("error").textContent = e.message); },8000);
+})();
+</script>
+</body>
+</html>
