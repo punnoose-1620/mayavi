@@ -40,6 +40,7 @@ import models
 import persist
 import planner
 import profile
+import respond_or_route
 import router
 import search
 import tenant
@@ -57,7 +58,7 @@ KEEP_SUMMARY_FILE = "SUMMARY.md"
 _KEEP_DIR_OK = re.compile(r"^[A-Za-z0-9._-]+$")
 _KEEP_PDF = re.compile(r"^[A-Za-z0-9._-]+\.pdf$", re.I)
 class _ModelTask:
-    """Serialize access to the single llama.cpp instance across HTTP endpoints."""
+    """Serialize inference across HTTP endpoints and model slots."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
@@ -437,7 +438,7 @@ def _models_fit() -> bool:
 def _chat_capacity() -> str:
     if _MODEL_TASK.kind:
         return "active"
-    if NO_MODEL or models.loadable_models(include_loaded=False):
+    if NO_MODEL or respond_or_route.RESIDENT.backend or models.loadable_models(include_loaded=False):
         return "ready"
     return "warm" if models.has_warm_model() else "unavailable"
 
@@ -926,7 +927,24 @@ def run_turn(
     extra_system: str = "",
     caller_agent: str = "",
     lift_small_thread: bool = True,
+    status=None,
+    user_prompt: str | None = None,
+    requires_worker: bool = False,
 ) -> dict[str, Any]:
+    if not NO_MODEL and not caller_agent:
+        return respond_or_route.run(
+            prompt,
+            {"coding": coding, "git_remote": git_remote, "web": web, "gmail": gmail, "calendar": calendar},
+            status=status,
+            user_prompt=user_prompt,
+            requires_worker=requires_worker,
+            thread_id=thread_id,
+            sources=sources,
+            applicant=applicant,
+            device_id=device_id,
+            extra_system=extra_system,
+            lift_small_thread=lift_small_thread,
+        )
     fields = main._route_fields(prompt, NO_MODEL)
     fields = router.apply_user_controls(
         fields,
@@ -1382,6 +1400,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(409, "busy")
             return
         try:
+            respond_or_route.prepare_other_work()
             out = models.generate_open(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 model=model or "",
@@ -1493,14 +1512,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "bad_agent"})
             return
         slug = blackboard.agent_slug(agent_name) or ""
-        if not _models_fit():
-            self._send_json(409, {"ok": False, "error": "busy"})
-            return
         if not _MODEL_TASK.acquire("agent"):
             self._send_json(409, {"ok": False, "error": "busy"})
             return
         started = datetime.now(timezone.utc)
         try:
+            respond_or_route.prepare_other_work()
+            if not _models_fit():
+                self._send_json(409, {"ok": False, "error": "busy"})
+                return
             result = run_turn(
                 prompt,
                 workbook["id"],
@@ -1629,6 +1649,8 @@ class Handler(BaseHTTPRequestHandler):
         logger.add_listener(on_log)
         try:
             try:
+                if quick_reply or skill_id or expenses or job or update_profile or blackboard.wants_rename(prompt):
+                    respond_or_route.prepare_other_work()
                 if quick_reply:
                     quick = models.generate_quick(prompt)
                     answer = str(quick.get("text") or "").strip()
@@ -1693,6 +1715,9 @@ class Handler(BaseHTTPRequestHandler):
                         sources=sources,
                         applicant=_applicant_line(device_id) if sources else "",
                         device_id=device_id,
+                        status=status,
+                        user_prompt=prompt,
+                        requires_worker=bool(attachments),
                     )
             except Exception as exc:
                 text = main._failure_text(exc)
@@ -2264,6 +2289,8 @@ def serve(host: str = HOST, port: int = PORT, *, no_model: bool = False) -> None
         return
     finally:
         httpd.server_close()
+        # A Git-triggered exec does not run atexit handlers.
+        respond_or_route.RESIDENT.release()
     if _RESTART:
         _reexec()
 

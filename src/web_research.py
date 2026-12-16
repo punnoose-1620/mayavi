@@ -8,6 +8,7 @@ from typing import Any
 import blackboard
 import config
 import logger
+import models
 import search
 import static_prompts
 import web_scrape
@@ -136,7 +137,8 @@ def synthesize(run: Run) -> str:
 def _scout(run: Run) -> str | None:
     import executor
 
-    created = executor.createAgent(run.run_id, "scout", "router", parent_agent=run.router_agent)
+    role = models.pick_role("plan", ("builder_qwen", "builder_llama", "executor")) if models.routed_workers() else "router"
+    created = executor.createAgent(run.run_id, "scout", role, parent_agent=run.router_agent)
     if created.get("ok"):
         return str(created.get("agent_name") or "") or None
     return run.router_agent

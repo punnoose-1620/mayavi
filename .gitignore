@@ -238,6 +238,7 @@ createdIndex.json
 /tests/*
 !/tests/test_composer_capacity.py
 !/tests/test_receipt_ocr.py
+!/tests/test_respond_or_route.py
 /inputs
 /input
 /state
@@ -253,3 +254,6 @@ scripts/pull-laptop.ps1
 scripts/remote-pull-restart.sh
 _tmp_download_12gb.py
 _tmp_lap_inspect.py
+/tests
+scripts/benchmark_respond_or_route.py
+/tests

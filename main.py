@@ -15,6 +15,7 @@ if str(_SRC) not in sys.path:
 import blackboard
 import executor
 import models
+import respond_or_route
 import router
 import skills
 
@@ -121,27 +122,24 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print_run(prompt, result)
         return 0 if result.get("ok") else 1
-    generate_fn = stub_generate if args.no_model else None
-    fields = _route_fields(prompt, args.no_model)
-    fields = router.apply_user_controls(
-        fields,
-        coding=args.code,
-        git_remote=args.repo,
-        web=args.web,
-        gmail=args.gmail,
-        calendar=args.calendar,
-    )
-    if not args.json:
-        if fields.get("coding"):
-            print("working (coding committee) — sequential models, this can take a while…", flush=True)
-        elif str(fields.get("stakes") or "") == "high":
-            print("working (review committee) — sequential models, this can take a while…", flush=True)
-        elif fields.get("web"):
-            print("working (web search) — fetching live pages…", flush=True)
+    controls = {
+        "coding": args.code, "git_remote": args.repo, "web": args.web,
+        "gmail": args.gmail, "calendar": args.calendar,
+    }
     try:
-        result = executor.run_session(
-            prompt, fields, generate_fn=generate_fn, provider=args.provider, thread_id=args.thread
-        )
+        if args.no_model:
+            fields = router.apply_user_controls(router.heuristic_route(prompt), **controls)
+            result = executor.run_session(
+                prompt, fields, generate_fn=stub_generate, provider=args.provider, thread_id=args.thread,
+            )
+        else:
+            def progress(text: str) -> None:
+                print(text, file=sys.stderr, flush=True)
+
+            result = respond_or_route.run(
+                prompt, controls, status=None if args.json else progress,
+                provider=args.provider, thread_id=args.thread,
+            )
     except Exception as exc:
         print(_failure_text(exc), file=sys.stderr, flush=True)
         return 1

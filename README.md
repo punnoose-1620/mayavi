@@ -23,8 +23,8 @@ Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.
 
 ## What it does
 
-1. A **router** inspects the prompt and emits effort/stakes fields (not a tier name). It does not answer the user, does not call tools, and does not decide whether the job is a coding task.
-2. The script maps those fields to `small` | `medium` | `large`. The operator’s **coding** flag (CLI `--code` / UI checkbox) selects the sequential coding committee. High stakes without that flag selects the review committee. Operator **web** (`--web` / UI checkbox) is the only live-search switch; it does not pick a committee and does not jump the job to medium.
+1. Normal UI and CLI chat starts with **respond-or-route**. The smallest installed eligible GGUF can answer directly; it gets no tools. Complex requests, selected notebooks, attachments, and enabled operator tools go to the factory. Malformed or echoed responses also hand off.
+2. The host classifies handoffs for `small` | `medium` | `large` worker workflows and limits them to CPU GGUFs with more parameters than the responder. The operator’s **coding** flag (CLI `--code` / UI checkbox) selects the sequential coding committee. High stakes without that flag selects the review committee. Operator **web** (`--web` / UI checkbox) is the only live-search switch; it does not pick a committee and does not jump the job to medium.
 3. A **factory** (`executor.py`) creates agents, optional blackboard, optional sandbox, and (if requested) mail/calendar OAuth. If operator web is on, it searches first (CSE, then SerpAPI, then ScraperAPI) and pins a page digest. File tools are **gated** from the router counts (`file_ops=0` hides writers/readers). Live web tools are **gated by the operator Web control**, not by `web_ops`.
 4. Workers prefer a direct `{"final": "..."}`. They only get a file or mail tool if the router counted that family. Live URL tools exist only when the operator marked **web**.
 5. The CLI prints **one** user-facing answer (Prompt / Response / Meta). Tokens are not streamed. On medium/large, that answer comes from blackboard `vote` then `draft`. Factory `rules`, sandbox `debug`, and bare `ship` / `reject` / `saved` / `shipped` pointers are never the answer. After a large run ships, the answer is a summary of the keep folder; artifacts land in `outputs/<YYYY-MM-DD>_<intent-slug>/`. If they do not ship, the factory says so (and lists jail files / stdout when it has them) instead of the word `saved`. If the model only emits `final`, the script copies it onto the board.
@@ -43,7 +43,7 @@ The router never outputs `small` / `medium` / `large`. Mapping is:
 
 `mail_cal` does not pick the tier. Coding tasks force `mail_cal` to `off`. The router does not emit `needs_code_exec`; that flag is set from the operator coding control. The operator **web** checkbox / `--web` is the only way to run live search (CSE, then SerpAPI, then ScraperAPI, then DuckDuckGo HTML if the network is up). It does **not** jump a job to medium. `web_ops` from the router is forced to `0` unless that control is on.
 
-If the router is **unsure**, fields default **cheap**: `stakes=low`, `file_ops=0`, `web_ops=0` → **small** unless the operator marked coding. The factory then **clamps** `stakes=high` unless the prompt clearly matches legal/official/medical/financial (or similar). Greetings, chat, how-to, HTML pages, and summaries stay low even if the 1.5B router marked high. A write counts toward `file_ops` only if the user asked to create or save a file. Summarizing or reading code already under `outputs/` is a file read (`file_ops` at least 1), not a new sandbox build. Missing or garbage router JSON uses those same cheap defaults (it does **not** round up to large).
+These tiers describe factory work, not which model answers first. A complex request can need a larger drafter without needing a committee. Handoff does not enable web, account access, or sandbox execution by itself.
 
 | Tier | Agents | Blackboard | Sandbox | Typical use |
 | --- | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ If the router is **unsure**, fields default **cheap**: `stakes=low`, `file_ops=0
 | Large (coding) | sequential committee (manager, coder, tester, critique, evaluator; documenter after commit) | sectioned board | **always** | operator marked coding |
 | Large (review) | executor + builders | blackboard ship vote | **no** | high stakes, not coding |
 
-Large **coding** always creates a sandbox and a keep folder, and injects `src/coding/rules.md`. Phase 0 is planning only. Then each round is coder → tester → critique → evaluator → manager → vote. ≥4/5 yes commits; push every 5 commits if a valid GitHub URL was given. Tester executes; coder writes. If the USB library is present, `use` tags pick `manage` / `code` / `test` / `critique` / `evaluate` / `document`. If not, thinner backups (router / 3B) are used when RAM is short.
+Large **coding** always creates a sandbox and a keep folder, and injects `src/coding/rules.md`. Phase 0 is planning only. Then each round is coder → tester → critique → evaluator → manager → vote. ≥4/5 yes commits; push every 5 commits if a valid GitHub URL was given. Tester executes; coder writes. `use` tags choose the worker model for each role; 7B backups are available when the primary models do not fit.
 
 Large **review** (high stakes, coding off) uses the older committee: builders and the executor write `write_doc` / PDF / JSON into the keep folder. No sandbox, no git tools. A majority blackboard **ship** vote records that the keep folder shipped.
 
@@ -63,10 +63,10 @@ Without the operator **coding** flag, a snippet request still gets the code in t
 Machine-by-machine floors (Ubuntu vs Windows, headless vs desktop, named NVIDIA and Ryzen SKUs) are in [`documentation/Hardware Requirements.md`](documentation/Hardware%20Requirements.md). A sample headless cart is in [`documentation/Server Hardware.md`](documentation/Server%20Hardware.md).
 
 - Python 3.11+
-- Enough disk for GGUFs (~7GB backup set, or ~40GB full USB set on a 64GB stick)
+- Enough disk for GGUFs (~12GB backup set, or ~45GB full USB set on a 64GB stick)
 - Enough RAM to load **one** GGUF at a time (file size × 1.2, plus a 2GB reserve)
 - Hugging Face account + **Read** token (needed for gated Llama/Gemma)
-- Optional: GPU via `N_GPU_LAYERS` (`auto` = detect CUDA wheel + dedicated VRAM vs this GGUF, working agents only; `0` = CPU)
+- Optional: Vulkan for the resident chat responder. `N_GPU_LAYERS` still controls the existing CUDA path outside normal chat handoffs.
 
 Install with the setup script for your platform. It checks the Python version, creates `.venv`, installs both requirement files, copies `.env.example` to `.env` if you have no `.env` yet, and prints what to edit. It does **not** download models.
 
@@ -91,11 +91,10 @@ copy .env.example .env
 # edit .env: HF_TOKEN, BACKUP_MODELS_DIR=models, folders as needed
 ```
 
-Accept gated licenses in the browser (see [Gated models](#gated-models-hugging-face)), then download the small backup set into `models/`:
+Download the public backup set into `models/`:
 
 ```powershell
-$env:HF_TOKEN = (Get-Content .env | Where-Object { $_ -like "HF_TOKEN=*" }).Split("=",2)[1]
-python src/downloader-scripts/download_models_local.py --path "d:\Documents\Github Repositories\mayavi\models"
+python src/downloader-scripts/download_models_local.py --path models
 ```
 
 Smoke-test the factory without loading weights:
@@ -105,7 +104,7 @@ python main.py --no-model "How do I fix this issue on my electric scooter?"
 python -m pytest
 ```
 
-`--no-model` and `pytest` use **stubs**. They will not print a real 3B chat reply. `pytest` also prints each test’s captured call/result (`-s` is on by default); most of those 157 tests are gates (path deny, SSRF, mail policy), not conversations.
+`--no-model` and `pytest` use **stubs**. To verify the real chat responder with 60 queries (30 tuning and 30 held-out), run `python scripts/benchmark_respond_or_route.py --cpu`. Omit `--cpu` to measure the configured backend. The benchmark scores decisions and answers, reports echoes and timing, and does not execute tools. Run the same script with `--split worker` to test a real larger CPU handoff and a single file read in a temporary workspace.
 
 The USB GGUF stick can also run a **standalone chat** (one model, no committee) from [`usb-chat/`](usb-chat/README.md):
 
@@ -160,7 +159,8 @@ For receipt photos, see [Expenses OCR setup](models/UnlimitedOcr/README.txt). On
 | --- | --- |
 | `HF_TOKEN` | Hugging Face **Read** token. Required for gated Llama/Gemma downloads. Never logged. |
 | `MODELS_DIR` | Primary/USB GGUF library (14B coder + planners). Optional until the USB set exists. If that folder has `models.json`, the factory uses it. |
-| `BACKUP_MODELS_DIR` | Small SSD copies (3B set). Point this at `models` for the local backup download. |
+| `BACKUP_MODELS_DIR` | SSD copies (4B responder + 7B worker backups). Point this at `models` for the local backup download. |
+| `MAYAVI_VULKAN_SERVER` | Optional path to a Vulkan-enabled `llama-server` executable for normal chat. |
 | `MAYAVI_OCR_DIR` | Optional host path to the complete Baidu Unlimited-OCR checkpoint. |
 | `MAYAVI_RECEIPT_OCR_LANGUAGE` | Tesseract language code(s) for receipts, such as `eng+swe`. Default `eng`; the corresponding language packs must be installed. |
 | `MAYAVI_WORKSPACE` | **Input** root agents may **read** (`runtime/input/` by default). |
@@ -259,29 +259,33 @@ The download scripts **do not** load `.env`. Export `HF_TOKEN` in the shell, or 
 
 ## Models
 
-All planned weights are **Q4_K_M GGUF**. Manifest: `models.json`. Only **one** model is loaded at a time (mmap). Resolve order: USB (`MODELS_DIR`) if the primary file is present and RAM is enough → backup dir → optional HF download into backup (only if `MAYAVI_HF_DOWNLOAD=1`).
+The `models.json` catalog lists **Q4_K_M GGUFs**. Models with **3 billion parameters or fewer** are no longer selected or downloaded; existing files are left untouched. For custom entries without a parameter count in the filename, set `parameters_b` in the manifest. On a stale USB manifest, retired slots fall back to the repo catalog. Factory workers load one model at a time; the independent Vulkan responder can stay resident alongside them.
 
-### Backup / laptop set (~7GB)
+### Warm Radeon responder
+
+Put a Vulkan-enabled llama.cpp `llama-server` on the host (source build option: `-DGGML_VULKAN=ON`) and set `MAYAVI_VULKAN_SERVER` in `.env` to its executable path. Install the AMD Vulkan driver and make `vulkaninfo` (`vulkan-tools` on Ubuntu) available on `PATH`. Mayavi matches a discrete Radeon from `vulkaninfo --summary` to `llama-server --list-devices` and requires free VRAM of at least `1.2 × GGUF bytes + 512 MiB` (about 3.3 GiB for the 4B model). It uses CPU if the build, GPU, VRAM, or server is unavailable; an integrated Radeon is not treated as dedicated VRAM.
+
+The first eligible chat starts the responder. It stays warm across turns, including CPU handoffs if RAM permits. The host can reclaim it if a worker won't fit. Routed work does not offload onto the Radeon. This setting does not change Expenses OCR or the shared OpenAI endpoint.
+
+### Backup / laptop set (~12GB)
 
 `src/downloader-scripts/download_models_local.py`
 
 | Role | Model | File |
 | --- | --- | --- |
-| router | Qwen2.5 1.5B Instruct | `qwen2.5-1.5b-instruct-q4_k_m.gguf` |
-| executor | Qwen2.5 Coder **3B** Instruct | `qwen2.5-coder-3b-instruct-q4_k_m.gguf` |
-| builder_qwen | Qwen2.5 **3B** Instruct | `qwen2.5-3b-instruct-q4_k_m.gguf` |
-| builder_llama | Llama 3.2 **3B** Instruct | `Llama-3.2-3B-Instruct-Q4_K_M.gguf` |
+| router | Qwen3 **4B** Instruct 2507 | `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` |
+| coding roles | Qwen2.5 Coder **7B** Instruct | `qwen2.5-coder-7b-instruct-q4_k_m.gguf` |
+| planning and language roles | Qwen2.5 **7B** Instruct | `Qwen2.5-7B-Instruct-Q4_K_M.gguf` |
 
-Gated for this set: **Llama 3.2 3B** only. Qwen files are public.
+All three are public.
 
-### Full / USB set (~40GB, 64GB stick)
+### Full / USB set (~45GB, 64GB stick)
 
 `src/downloader-scripts/download_models_usb.py` writes `models.json` on the stick when it finishes. The factory reads that file when `MODELS_DIR` points at the USB. Roles have a closed `use` list (`route`, `code`, `plan`, `language`, plus committee tags `manage` / `test` / `critique` / `evaluate` / `document`). Coding large runs pick a RAM-safe `code` model (14B if it fits, else 7B). Medium planning uses the `plan` models. Language prompts (translate / resume / rewrite) use `language`. Leave the leftover space for later image weights.
 
 | Role | Model | Use | Approx |
 | --- | --- | --- | --- |
-| router | Qwen2.5 1.5B Instruct | route, evaluate, test | 1.1GB |
-| router (backup) | Llama 3.2 **3B** Instruct | route | 2.0GB |
+| router | Qwen3 **4B** Instruct 2507 | respond, route, evaluate, test | 2.5GB |
 | executor | Qwen2.5 Coder **14B** Instruct | code | 9.0GB |
 | builder_coder | Qwen2.5 Coder **7B** Instruct | code | 4.7GB |
 | builder_deepseek | DeepSeek Coder **6.7B** Instruct | code | 4.1GB |
@@ -290,7 +294,7 @@ Gated for this set: **Llama 3.2 3B** only. Qwen files are public.
 | builder_llama | Llama **3.1 8B** Instruct | plan, language, document, critique, manage | 4.9GB |
 | builder_gemma | Gemma 2 **9B** Instruct | plan, critique | 5.8GB |
 
-Gated for this set: **Llama 3.2 3B**, **Llama 3.1 8B**, and **Gemma 2 9B**.
+Gated for this set: **Llama 3.1 8B** and **Gemma 2 9B**.
 
 After a **large** teardown only, `checkAndUpdateModels` can refresh pins from Hugging Face. It is skipped unless `MAYAVI_HF_DOWNLOAD=1`.
 
@@ -298,17 +302,8 @@ After a **large** teardown only, `checkAndUpdateModels` can refresh pins from Hu
 
 Use a **Read** token from the same account that accepts the licenses. Log in, then open the original model pages and use **Agree and access repository**:
 
-Backup set:
-
-- [meta-llama/Llama-3.2-3B-Instruct](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct)
-- [bartowski/Llama-3.2-3B-Instruct-GGUF](https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF) (accept if it asks)
-
-USB set, additionally:
-
 - [meta-llama/Llama-3.1-8B-Instruct](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct)
 - [google/gemma-2-9b-it](https://huggingface.co/google/gemma-2-9b-it)
-
-The USB downloader also fetches Llama 3.2 3B as the second router. Accept that license if you did not already for the backup set.
 
 Do **not** use Write, Inference, CI/CD, or Full access tokens for this project.
 
@@ -472,7 +467,7 @@ python tests\live\runner.py --tier small
 python tests\live\runner.py --id large_receipt_pipeline
 ```
 
-Every check is graded either `contract` (a runtime guarantee — a failure is a bug) or `quality` (what the local model produced — a failure on the 3B set is a limitation, not a bug). The runner exits non-zero only on `contract` failures unless you pass `--strict`, and each run writes `outputs/live/<timestamp>/report.md`.
+Every check is graded either `contract` (a runtime guarantee — a failure is a bug) or `quality` (what the local model produced). The runner exits non-zero only on `contract` failures unless you pass `--strict`, and each run writes `outputs/live/<timestamp>/report.md`.
 
 Scenarios cover the three tiers end to end, including a resume retargeted to a job description, a cover letter written from a live portfolio URL, and a Swedish-receipt-to-CSV pipeline built by the coding committee. `tests/live/README.md` explains the prerequisites, the mail/calendar opt-in, and why the receipts task is shaped around the sandbox's no-network, no-pip limits. Start with `tests\run_live_smoke.bat`, which uses stub replies and finishes in seconds.
 

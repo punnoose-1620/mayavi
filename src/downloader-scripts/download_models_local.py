@@ -5,40 +5,29 @@ Usage:
   python download_models_local.py --path D:\\backup-models
   python download_models_local.py --path D:\\backup-models --login
 
-Gated models (Llama): accept the license on the Hugging Face repo page, then login.
+The default backup set is public.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download, login
 
-# Router + thinner stand-ins so the project runs without the USB (~7GB total).
-MODELS: list[dict[str, str]] = [
-    {
-        "role": "router",
-        "repo_id": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-        "filename": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-    },
-    {
-        "role": "executor",
-        "repo_id": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
-        "filename": "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
-    },
-    {
-        "role": "builder_qwen",
-        "repo_id": "Qwen/Qwen2.5-3B-Instruct-GGUF",
-        "filename": "qwen2.5-3b-instruct-q4_k_m.gguf",
-    },
-    {
-        "role": "builder_llama",
-        "repo_id": "bartowski/Llama-3.2-3B-Instruct-GGUF",
-        "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-    },
-]
+MANIFEST = Path(__file__).resolve().parents[2] / "models.json"
+
+
+def backup_slots():
+    seen = set()
+    roles = json.loads(MANIFEST.read_text(encoding="utf-8"))["roles"]
+    for role, spec in roles.items():
+        slot = spec["backup"]
+        if slot["filename"] not in seen:
+            seen.add(slot["filename"])
+            yield role, slot
 
 
 def download_all(dest: Path, do_login: bool) -> int:
@@ -46,12 +35,13 @@ def download_all(dest: Path, do_login: bool) -> int:
     if do_login:
         login()
     failed = 0
-    for item in MODELS:
-        print(f"[{item['role']}] {item['repo_id']} / {item['filename']}")
+    for role, item in backup_slots():
+        print(f"[{role}] {item['repo_id']} / {item['filename']}")
         try:
             path = hf_hub_download(
                 repo_id=item["repo_id"],
                 filename=item["filename"],
+                revision=item["revision"],
                 local_dir=str(dest),
             )
             print(f"  -> {path}")

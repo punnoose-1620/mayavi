@@ -8,6 +8,8 @@ import importlib.util
 import json
 import re
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,8 @@ _LOADED_ROLE: str | None = None
 _LOADED_PATH: Path | None = None
 _LOADED_ROOT: str | None = None
 _LOADED_N_CTX: int | None = None
+_LOADED_PARAMETERS_B: float = 0
+_LOADED_GPU_LAYERS = 0
 DEFAULT_N_CTX = 4096
 OPEN_MAX_CTX = 32768
 _CTX_STEPS = (4096, 8192, 16384, 32768)
@@ -35,6 +39,34 @@ _NO_SYSTEM_ROLE = False
 RESERVE_BYTES = 2 * 1024 ** 3
 GENERATE_MIN_AVAILABLE = 256 * 1024 ** 2
 _GPU_CHECK = None
+_MIN_WORKER_B: ContextVar[float] = ContextVar("min_worker_b", default=3.0)
+_WORKER_CPU: ContextVar[bool] = ContextVar("worker_cpu", default=False)
+
+
+def parameter_billions(slot: dict[str, Any]) -> float:
+    """Read the explicit count for custom entries or the size in a GGUF filename."""
+    try:
+        if slot.get("parameters_b") is not None:
+            return float(slot["parameters_b"])
+    except (TypeError, ValueError):
+        return 0
+    match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)b(?![a-z0-9])", str(slot.get("filename") or ""), re.I)
+    return float(match[1]) if match else 0
+
+
+@contextmanager
+def cpu_workers_above(parameters_b: float):
+    floor = _MIN_WORKER_B.set(max(_MIN_WORKER_B.get(), parameters_b))
+    cpu = _WORKER_CPU.set(True)
+    try:
+        yield
+    finally:
+        _WORKER_CPU.reset(cpu)
+        _MIN_WORKER_B.reset(floor)
+
+
+def routed_workers() -> bool:
+    return _WORKER_CPU.get()
 
 
 def _gpu_check():
@@ -63,7 +95,22 @@ def manifest_path() -> Path:
 
 
 def load_manifest() -> dict[str, Any]:
-    return json.loads(manifest_path().read_text(encoding="utf-8"))
+    baseline = json.loads(config.MODELS_JSON.read_text(encoding="utf-8"))
+    path = usb_manifest_path()
+    if path is None:
+        return baseline
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    roles = manifest.setdefault("roles", {})
+    # Keep supported USB weights and migrate old ≤3B slots without requiring a
+    # refreshed USB manifest before Mayavi can find the new backup models.
+    for role, defaults in (baseline.get("roles") or {}).items():
+        spec = roles.setdefault(role, {})
+        for key in ("primary", "backup"):
+            if parameter_billions(spec.get(key) or {}) <= 3:
+                spec[key] = defaults.get(key) or {}
+        spec.setdefault("license", defaults.get("license"))
+        spec["use"] = list(dict.fromkeys([*(spec.get("use") or []), *(defaults.get("use") or [])]))
+    return manifest
 
 
 def save_manifest(data: dict[str, Any]) -> None:
@@ -81,6 +128,10 @@ def pick_role(use: str, fallbacks: tuple[str, ...]) -> str:
     for name in fallbacks:
         if role_is_ready(name):
             return name
+    if routed_workers():
+        for name in load_manifest().get("roles", {}):
+            if role_is_ready(name):
+                return name
     return fallbacks[0]
 
 
@@ -105,6 +156,8 @@ def role_is_ready(role: str) -> bool:
         if not path or not Path(path).is_file():
             continue
         try:
+            if item["bytes"] and Path(path).stat().st_size != item["bytes"]:
+                continue
             if not _ram_ok(Path(path)):
                 continue
         except OSError:
@@ -163,6 +216,8 @@ def loadable_models(*, include_loaded: bool = True) -> list[dict[str, Any]]:
                     continue
                 key = str(path.resolve())
                 size = path.stat().st_size
+                if not size or (item["bytes"] and size != item["bytes"]):
+                    continue
             except OSError:
                 continue
             filename = str(item.get("filename") or path.name)
@@ -171,7 +226,9 @@ def loadable_models(*, include_loaded: bool = True) -> list[dict[str, Any]]:
                 "bytes": size,
                 "filename": filename,
             }
-    if include_loaded and _LOADED_PATH is not None:
+    if include_loaded and _LOADED_PATH is not None and (
+        _LOADED_PARAMETERS_B or parameter_billions({"filename": _LOADED_PATH.name})
+    ) > _MIN_WORKER_B.get():
         try:
             path = Path(_LOADED_PATH)
             if path.is_file():
@@ -188,7 +245,7 @@ def loadable_models(*, include_loaded: bool = True) -> list[dict[str, Any]]:
 
 
 def pick_plan_role() -> str:
-    """Heaviest RAM-ok GGUF among roles tagged plan (Gemma 9B before a 3B backup)."""
+    """Heaviest RAM-ok GGUF among roles tagged plan."""
     best_name = "builder_qwen"
     best_size = -1
     for name, spec in (load_manifest().get("roles") or {}).items():
@@ -293,7 +350,7 @@ def resolveModel(role: str) -> dict[str, Any]:
             actual = path.stat().st_size
         except OSError:
             continue
-        if size and actual != size:
+        if not actual or (size and actual != size):
             last_error = "size_mismatch"
             continue
         digest = ""
@@ -361,13 +418,16 @@ def loadModel(role: str, n_ctx: int | None = None) -> dict[str, Any]:
 
 
 def _can_reuse(path: Path, n_ctx: int) -> bool:
-    return _LLM is not None and _LOADED_PATH == path and (_LOADED_N_CTX or 0) >= n_ctx
+    return (
+        _LLM is not None and _LOADED_PATH == path and (_LOADED_N_CTX or 0) >= n_ctx
+        and (not _WORKER_CPU.get() or _LOADED_GPU_LAYERS == 0)
+    )
 
 
 def _load_resolved_model(
     role: str, resolved: dict[str, Any], want_ctx: int, *, reuse_any_role: bool = False
 ) -> dict[str, Any]:
-    global _LLM, _LOADED_ROLE, _LOADED_PATH, _LOADED_ROOT, _LOADED_N_CTX
+    global _LLM, _LOADED_ROLE, _LOADED_PATH, _LOADED_ROOT, _LOADED_N_CTX, _LOADED_PARAMETERS_B, _LOADED_GPU_LAYERS
     run_id, agent = _ctx()
     if not resolved.get("ok"):
         return logger.finish(
@@ -407,7 +467,7 @@ def _load_resolved_model(
             result={"ok": False, "error": "llama_cpp_missing", "role": role},
         )
     try:
-        gpu = _gpu_check().use_gpu(role, path)
+        gpu = {"n_gpu_layers": 0, "reason": "routed_cpu"} if _WORKER_CPU.get() else _gpu_check().use_gpu(role, path)
     except Exception as exc:
         gpu = {"n_gpu_layers": 0, "reason": f"check_failed:{type(exc).__name__}"}
     layers = int(gpu.get("n_gpu_layers") or 0)
@@ -424,6 +484,8 @@ def _load_resolved_model(
         _LOADED_PATH = path
         _LOADED_ROOT = resolved.get("root")
         _LOADED_N_CTX = want_ctx
+        _LOADED_PARAMETERS_B = parameter_billions(resolved)
+        _LOADED_GPU_LAYERS = layers
         return logger.finish(
             event="factory",
             tool="loadModel",
@@ -454,6 +516,8 @@ def _load_resolved_model(
                 _LOADED_PATH = path
                 _LOADED_ROOT = resolved.get("root")
                 _LOADED_N_CTX = want_ctx
+                _LOADED_PARAMETERS_B = parameter_billions(resolved)
+                _LOADED_GPU_LAYERS = 0
                 return logger.finish(
                     event="factory",
                     tool="loadModel",
@@ -477,6 +541,8 @@ def _load_resolved_model(
         _LOADED_PATH = None
         _LOADED_ROOT = None
         _LOADED_N_CTX = None
+        _LOADED_PARAMETERS_B = 0
+        _LOADED_GPU_LAYERS = 0
         return logger.finish(
             event="factory",
             tool="loadModel",
@@ -487,7 +553,7 @@ def _load_resolved_model(
 
 
 def unloadModel() -> dict[str, Any]:
-    global _LLM, _LOADED_ROLE, _LOADED_PATH, _LOADED_ROOT, _LOADED_N_CTX
+    global _LLM, _LOADED_ROLE, _LOADED_PATH, _LOADED_ROOT, _LOADED_N_CTX, _LOADED_PARAMETERS_B, _LOADED_GPU_LAYERS
     run_id, agent = _ctx()
     role = _LOADED_ROLE
     llm = _LLM
@@ -496,6 +562,8 @@ def unloadModel() -> dict[str, Any]:
     _LOADED_PATH = None
     _LOADED_ROOT = None
     _LOADED_N_CTX = None
+    _LOADED_PARAMETERS_B = 0
+    _LOADED_GPU_LAYERS = 0
     if llm is not None:
         close = getattr(llm, "close", None)
         if callable(close):
@@ -855,6 +923,29 @@ def _completion_model(requested: str, n_ctx: int) -> dict[str, Any]:
     return {"ok": False, "error": "ram" if ram_blocked else error}
 
 
+def responder_candidate() -> dict[str, Any] | None:
+    """Smallest installed model by parameters, preferring general-purpose ties."""
+    ready = []
+    for role, spec in (load_manifest().get("roles") or {}).items():
+        general = bool({"respond", "language", "plan"}.intersection(spec.get("use") or []))
+        for item in _candidates(role, spec):
+            path = item["path"]
+            try:
+                size = path.stat().st_size
+                if path.is_file() and size and (not item["bytes"] or item["bytes"] == size):
+                    ready.append({**item, "bytes": size, "general": general})
+            except OSError:
+                continue
+    return min(ready, key=lambda row: (row["parameters_b"], not row["general"], row["bytes"]), default=None)
+
+
+def fits_cold(path: Path) -> bool:
+    try:
+        return _ram_ok(path)
+    except OSError:
+        return False
+
+
 def generate_open(
     messages: list[dict[str, str]],
     *,
@@ -961,7 +1052,9 @@ def checkAndUpdateModels(used_root: str | None = None) -> dict[str, Any]:
     updated = []
     failed = []
     for role, spec in manifest.get("roles", {}).items():
-        slot = spec["primary"] if used_root == "usb" else spec["backup"]
+        slot = spec.get("primary" if used_root == "usb" else "backup") or {}
+        if parameter_billions(slot) <= 3:
+            continue
         try:
             info = api.model_info(slot["repo_id"], revision=None, token=config.HF_TOKEN)
             latest = getattr(info, "sha", None) or "main"
@@ -1013,7 +1106,7 @@ def _candidates(role: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
             out.append(_candidate(role, "backup", backup, config.BACKUP_MODELS_DIR / backup["filename"]))
         if primary.get("filename"):
             out.append(_candidate(role, "backup", primary, config.BACKUP_MODELS_DIR / primary["filename"]))
-    return out
+    return [row for row in out if row["parameters_b"] > _MIN_WORKER_B.get()]
 
 
 def _candidate(role: str, root: str, slot: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -1025,19 +1118,25 @@ def _candidate(role: str, root: str, slot: dict[str, Any], path: Path) -> dict[s
         "revision": slot.get("revision") or "main",
         "sha256": slot.get("sha256") or "",
         "bytes": slot.get("bytes") or 0,
+        "parameters_b": parameter_billions(slot),
         "path": path,
     }
 
 
 def _download_backup(role: str, spec: dict[str, Any]) -> dict[str, Any]:
+    slot = spec.get("backup") or {}
+    if parameter_billions(slot) <= _MIN_WORKER_B.get():
+        return {"ok": False, "error": "not_found", "role": role}
     if not config.BACKUP_MODELS_DIR:
         return {"ok": False, "error": "no_backup_dir", "role": role}
+    size = int(slot.get("bytes") or 0)
+    if size and not _fits_bytes(size):
+        return {"ok": False, "error": "ram", "role": role}
     try:
         from huggingface_hub import hf_hub_download
     except ImportError:
         return {"ok": False, "error": "huggingface_hub_missing", "role": role}
     config.BACKUP_MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    slot = spec["backup"]
     try:
         path = hf_hub_download(
             repo_id=slot["repo_id"],
@@ -1046,10 +1145,16 @@ def _download_backup(role: str, spec: dict[str, Any]) -> dict[str, Any]:
             local_dir=str(config.BACKUP_MODELS_DIR),
             token=config.HF_TOKEN,
         )
-        digest = _sha256(Path(path))
+        local = Path(path)
+        actual = local.stat().st_size
+        if not actual or (size and size != actual):
+            return {"ok": False, "error": "size_mismatch", "role": role}
+        if not _fits_bytes(actual):
+            return {"ok": False, "error": "ram", "role": role}
+        digest = _sha256(local)
         if slot.get("sha256") and digest != slot["sha256"]:
             return {"ok": False, "error": "hash_mismatch", "role": role}
-        _pin_file(role, slot["filename"], digest, Path(path).stat().st_size)
+        _pin_file(role, slot["filename"], digest, actual)
         return {
             "ok": True,
             "role": role,
@@ -1058,6 +1163,7 @@ def _download_backup(role: str, spec: dict[str, Any]) -> dict[str, Any]:
             "filename": slot["filename"],
             "revision": slot.get("revision") or "main",
             "sha256": digest,
+            "parameters_b": parameter_billions(slot),
             "path": str(path),
         }
     except Exception as exc:
@@ -1087,7 +1193,10 @@ def _pin_file(role: str, filename: str, digest: str, size: int) -> None:
 
 
 def _ram_ok(path: Path) -> bool:
-    size = path.stat().st_size
+    return _fits_bytes(path.stat().st_size)
+
+
+def _fits_bytes(size: int) -> bool:
     need = int(size * 1.2) + RESERVE_BYTES
     # Spec is approximate; mmap does not copy the file, and Windows available RAM jitters.
     return _available_ram() + 256 * 1024 * 1024 >= need

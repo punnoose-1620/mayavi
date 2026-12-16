@@ -61,8 +61,13 @@ def createAgent(
     if run is None:
         return _factory("createAgent", None, "script", {"ok": False, "error": "no_run"})
     name = f"agt_{role}_{uuid.uuid4().hex[:8]}"
-    resolved = models.resolveModel(model_role)
-    filename = resolved.get("filename") or models.expected_filename(model_role)
+    if role == "router" and models.routed_workers():
+        # Respond-or-route already classified the turn. This agent is only
+        # the factory's owner for route and tool audit records.
+        resolved, filename = {}, "host"
+    else:
+        resolved = models.resolveModel(model_role)
+        filename = resolved.get("filename") or models.expected_filename(model_role)
     if resolved.get("ok") and resolved.get("root"):
         run.used_model_root = resolved["root"]
     agent = Agent(
@@ -254,11 +259,12 @@ def run_session(
     lift_small_thread: bool = True,
     planner_pack: str = "",
     web: Any = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     """Map router fields to a tier, spawn the factory, return one user-facing answer."""
     from router import lift_ops_from_prompt, mapRoute
 
-    run_id = mint_run_id()
+    run_id = run_id or mint_run_id()
     run = Run(
         run_id=run_id,
         user_prompt=prompt,
@@ -488,6 +494,13 @@ def _committee_roles(run: Run) -> tuple[str, list[str]]:
 def _lead_and_support(kind: str, extra: int) -> tuple[str, list[str]]:
     roles = models.roles_for_use(kind)
     if not roles:
+        # A low-memory installation may only have one worker family. Use the
+        # installed general model before falling back to an absent default.
+        roles = list(dict.fromkeys(
+            name for other in ("plan", "language", "code") if other != kind
+            for name in models.roles_for_use(other)
+        ))
+    if not roles:
         return "executor", list(BACKUP_BUILDERS)[: max(0, extra)]
     lead = roles[0]
     support: list[str] = []
@@ -506,6 +519,8 @@ def _lead_and_support(kind: str, extra: int) -> tuple[str, list[str]]:
                 return lead, support
     if extra and len(support) < extra:
         for name in BACKUP_BUILDERS:
+            if models.routed_workers() and not models.role_is_ready(name):
+                continue
             if name != lead and name not in support:
                 support.append(name)
             if len(support) >= extra:
@@ -531,7 +546,7 @@ def _run_small(run: Run) -> str:
 def _run_medium(run: Run) -> str:
     lead, support = _committee_roles(run)
     if len(support) < 2:
-        support = list(BACKUP_BUILDERS)
+        support = (support + [lead, lead])[:2] if models.routed_workers() else list(BACKUP_BUILDERS)
     drafter = createAgent(run.run_id, "drafter", lead, parent_agent=run.router_agent)["agent_name"]
     c1 = createAgent(run.run_id, "checker", support[0], parent_agent=run.router_agent)["agent_name"]
     c2 = createAgent(run.run_id, "checker", support[1], parent_agent=run.router_agent)["agent_name"]
@@ -567,11 +582,11 @@ def _run_review(run: Run) -> str:
     _pin_web_digest(run)
     if run.mail_cal != "off":
         _connect_mail(run)
-    _lead, support = _lead_and_support("plan", 3)
+    lead, support = _lead_and_support("plan", 3)
     exec_model = committee.pick_model("code", ("executor", "builder_coder", "builder_qwen"))
     exec_name = createAgent(run.run_id, "executor", exec_model, parent_agent=run.router_agent)["agent_name"]
     builders: list[str] = []
-    models_cycle = list(support) or list(BACKUP_BUILDERS)
+    models_cycle = list(support) or ([lead] if models.routed_workers() else list(BACKUP_BUILDERS))
     while len(builders) < 3:
         model = models_cycle[len(builders) % len(models_cycle)]
         builders.append(
