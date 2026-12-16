@@ -6,6 +6,10 @@ Newest version first — the top entry is the current feature set, older release
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.27] - 2026-12-08
+
+**Reply composer.** Reply never writes into the prompt field. A note above the composer shows that you are replying; you can type first, then click Reply. The UI sends only the original turn id. The host looks that turn up and appends it to the new prompt for the worker. The You card still stores only what you typed, plus the nested pointer.
+
 ## [1.3.26] - 2026-12-08
 
 **Rename notebook.** `/rename-notebook` or `\\rename-notebook` (any case) is a host gate. The larger RAM-ok GGUF proposes a new title from the notebook content, the original user prompt, and any hint in that message (what to reflect or which part to name). Workers cannot rename on their own. Select a notebook first. The pack folder path does not move.

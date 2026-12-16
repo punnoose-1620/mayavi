@@ -56,8 +56,29 @@ NO_MODEL = False
 KEEP_SUMMARY_FILE = "SUMMARY.md"
 _KEEP_DIR_OK = re.compile(r"^[A-Za-z0-9._-]+$")
 _KEEP_PDF = re.compile(r"^[A-Za-z0-9._-]+\.pdf$", re.I)
-_BUSY = threading.Lock()
-_COMPLETIONS_BUSY = threading.Lock()
+class _ModelTask:
+    """Serialize access to the single llama.cpp instance across HTTP endpoints."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self.kind = ""
+
+    def acquire(self, kind: str) -> bool:
+        with self._changed:
+            if kind == "completions":
+                self._changed.wait_for(lambda: self.kind != "quick")
+            if self.kind:
+                return False
+            self.kind = kind
+            return True
+
+    def release(self) -> None:
+        with self._changed:
+            self.kind = ""
+            self._changed.notify_all()
+
+
+_MODEL_TASK = _ModelTask()
 _SESSION_LOCK = threading.Lock()
 _RESTART = False
 LOG_TYPES = ("audit", "chat", "process")
@@ -228,7 +249,9 @@ def _store_turn_pdfs(device_id: str, run_id: str, documents: list[Any]) -> list[
 
 
 def _reply_to_blob(raw: Any) -> dict[str, Any] | None:
-    """Sanitize a Reply pointer so history can paint a nested card, not a quoted dump."""
+    """Sanitize a Reply pointer. The UI sends an id; the host fills the rest from history."""
+    if isinstance(raw, str):
+        raw = {"id": raw}
     if not isinstance(raw, dict):
         return None
     tid = str(raw.get("id") or raw.get("run_id") or "").strip()
@@ -291,15 +314,69 @@ def _reply_to_blob(raw: Any) -> dict[str, Any] | None:
     }
 
 
+_REPLY_PRIOR_CAP = 4000
+
+
+def _reply_preview(text: str) -> str:
+    lines = [
+        re.sub(r"^#{1,6}\s+", "", re.sub(r"^>\s+", "", line)).strip()
+        for line in str(text or "").replace("\r", "").split("\n")
+    ]
+    kept = [part for part in lines if part][:2]
+    return "\n".join(kept)[:280]
+
+
+def _hydrate_reply_to(blob: dict[str, Any] | None, device_id: str) -> dict[str, Any] | None:
+    """Look up the original turn so the worker sees it and the You card can paint a pointer."""
+    if not blob:
+        return None
+    turn = find_turn(str(blob.get("id") or ""), device_id)
+    if turn is None:
+        return blob
+    side = str(blob.get("side") or "model").strip().lower()
+    side = "you" if side in {"you", "user"} else "model"
+    raw = str(turn.get("prompt") or "") if side == "you" else str(turn.get("answer") or turn.get("text") or "")
+    attachments = []
+    for row in turn.get("attachments") or []:
+        if isinstance(row, dict):
+            attachments.append(row)
+    pack = turn.get("pack") if isinstance(turn.get("pack"), dict) else None
+    elapsed = turn.get("elapsed_s")
+    try:
+        elapsed_s = int(elapsed) if elapsed is not None and str(elapsed) != "" else None
+    except (TypeError, ValueError):
+        elapsed_s = None
+    return {
+        "id": str(turn.get("run_id") or turn.get("id") or blob.get("id") or ""),
+        "side": side,
+        "preview": _reply_preview(raw) or str(blob.get("preview") or ""),
+        "elapsed_s": elapsed_s,
+        "attachments": attachments[:4],
+        "pack": pack,
+        "prior": raw.strip()[:_REPLY_PRIOR_CAP],
+    }
+
+
+def _reply_public(blob: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not blob:
+        return None
+    out = dict(blob)
+    out.pop("prior", None)
+    return out
+
+
 def _reply_work_prompt(prompt: str, reply_to: dict[str, Any] | None) -> str:
-    """Short pointer for the worker. The UI never stores this on the You card."""
+    """Append the original turn for the worker. The You card stores only the new prompt."""
     if not reply_to:
         return prompt
-    preview = str(reply_to.get("preview") or "").strip()
-    if not preview:
+    prior = str(reply_to.get("prior") or reply_to.get("preview") or "").strip()
+    if not prior:
         return prompt
-    who = "your earlier note" if reply_to.get("side") == "you" else "an earlier model reply"
-    return f"(Replying to {who} that began: {preview})\n\n{prompt}"
+    return (
+        "The user is replying to this earlier message. Continue from it.\n\n"
+        f"{prior}\n\n"
+        f"{prompt}"
+    )
 
 
 def decorate_turn(turn: dict[str, Any], device_id: str | None = None) -> dict[str, Any]:
@@ -355,6 +432,14 @@ def _models_fit() -> bool:
     if NO_MODEL:
         return True
     return bool(models.loadable_models())
+
+
+def _chat_capacity() -> str:
+    if _MODEL_TASK.kind:
+        return "active"
+    if NO_MODEL or models.loadable_models(include_loaded=False):
+        return "ready"
+    return "warm" if models.has_warm_model() else "unavailable"
 
 
 def log_completions_meta(*, ip: str, user_agent: str, path: str, ok: bool, reason: str) -> None:
@@ -1001,7 +1086,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "models": models.loadable_models()})
             return
         if path == "/health":
-            self._send_json(200, health.snapshot())
+            self._send_json(200, {
+                **health.snapshot(),
+                "chat_capacity": _chat_capacity(),
+                "receipt_ocr_error": expense.photo_ocr_error(),
+            })
             return
         if path == "/web-status":
             data = search.status()
@@ -1033,7 +1122,8 @@ class Handler(BaseHTTPRequestHandler):
             self._upload(kind="file")
             return
         if path == "/upload-photo":
-            self._upload(kind="image")
+            check_only = parse_qs(urlparse(self.path).query).get("check") == ["1"]
+            self._upload(kind="image", check_only=check_only)
             return
         if path == "/agent-turns":
             self._agent_turn()
@@ -1065,6 +1155,9 @@ class Handler(BaseHTTPRequestHandler):
         device = found.id
         persist.ensure_connected()
         prompt = str((body or {}).get("prompt") or "").strip()
+        if (body or {}).get("quick_reply") is True:
+            self._quick_reply(prompt, device)
+            return
         wanted = str((body or {}).get("thread_id") or "").strip() or None
         coding = bool((body or {}).get("coding"))
         job = bool((body or {}).get("job"))
@@ -1081,7 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
         folder_id = str((body or {}).get("folder_id") or "").strip()
         file_id = str((body or {}).get("file_id") or "").strip()
         photo_id = str((body or {}).get("photo_id") or "").strip()
-        reply_to = _reply_to_blob((body or {}).get("reply_to"))
+        reply_to = _hydrate_reply_to(_reply_to_blob((body or {}).get("reply_to")), device)
         user_agent = str((body or {}).get("user_agent") or "")
         language = str((body or {}).get("language") or "")
         if update_profile and not file_id:
@@ -1175,11 +1268,13 @@ class Handler(BaseHTTPRequestHandler):
             attachments.append(folder_row)
         if seed_row:
             attachments.append(seed_row)
-        if not _models_fit():
-            self._send_json(409, {"ok": False, "error": "busy"})
+        if photo_row and (ocr_error := expense.photo_ocr_error()):
+            run_id = expense.audit_photo_failure(ocr_error, stage="turn")
+            career.drop_upload(photo_id)
+            self._send_json(503, {"ok": False, "error": ocr_error, "run_id": run_id})
             return
-        if not _BUSY.acquire(blocking=False):
-            self._send_json(409, {"ok": False, "error": "busy"})
+        if _chat_capacity() != "ready" or not _MODEL_TASK.acquire("chat"):
+            self._send_json(409, {"ok": False, "error": "busy", "chat_capacity": _chat_capacity()})
             return
         photo_blob = photo_row.get("blob") if photo_row else None
         photo_bytes = bytes(photo_blob) if isinstance(photo_blob, (bytes, bytearray)) else None
@@ -1212,7 +1307,22 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if photo_id:
                 career.drop_upload(photo_id)
-            _BUSY.release()
+            _MODEL_TASK.release()
+
+    def _quick_reply(self, prompt: str, device_id: str) -> None:
+        if not prompt:
+            self._send_json(400, {"ok": False, "error": "empty_prompt"})
+            return
+        if len(prompt) > 4000:
+            self._send_json(400, {"ok": False, "error": "quick_prompt_too_long"})
+            return
+        if _chat_capacity() != "warm" or not _MODEL_TASK.acquire("quick"):
+            self._send_json(409, {"ok": False, "error": "quick_unavailable", "chat_capacity": _chat_capacity()})
+            return
+        try:
+            self._stream_turn(prompt, None, device_id=device_id, quick_reply=True)
+        finally:
+            _MODEL_TASK.release()
 
     def _chat_completions(self) -> None:
         """OpenAI-shaped door. One generation, no workbook, no tools. LAN + API key."""
@@ -1262,15 +1372,15 @@ class Handler(BaseHTTPRequestHandler):
             log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="no_model")
             self._send_plain(503, "no local model")
             return
-        if not _models_fit():
-            log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
-            self._send_plain(409, "busy")
-            return
-        if not _COMPLETIONS_BUSY.acquire(blocking=False):
+        if not _MODEL_TASK.acquire("completions"):
             log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
             self._send_plain(409, "busy")
             return
         try:
+            if not _models_fit():
+                log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason="busy")
+                self._send_plain(409, "busy")
+                return
             out = models.generate_open(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=temperature,
@@ -1282,7 +1392,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_plain(500, type(exc).__name__)
             return
         finally:
-            _COMPLETIONS_BUSY.release()
+            _MODEL_TASK.release()
         if not out.get("ok"):
             err = str(out.get("error") or "generate_failed")
             log_completions_meta(ip=ip, user_agent=ua, path=path, ok=False, reason=err)
@@ -1383,7 +1493,7 @@ class Handler(BaseHTTPRequestHandler):
         if not _models_fit():
             self._send_json(409, {"ok": False, "error": "busy"})
             return
-        if not _BUSY.acquire(blocking=False):
+        if not _MODEL_TASK.acquire("agent"):
             self._send_json(409, {"ok": False, "error": "busy"})
             return
         started = datetime.now(timezone.utc)
@@ -1402,7 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": main._failure_text(exc)})
             return
         finally:
-            _BUSY.release()
+            _MODEL_TASK.release()
         finished = datetime.now(timezone.utc)
         row = {
             "time": finished.isoformat(),
@@ -1462,9 +1572,11 @@ class Handler(BaseHTTPRequestHandler):
         folder_row: dict[str, Any] | None = None,
         folder_meta: dict[str, Any] | None = None,
         reply_to: dict[str, Any] | None = None,
+        quick_reply: bool = False,
     ) -> None:
         shown = prompt or ("(receipt photo)" if expenses and photo else prompt)
         work_prompt = _reply_work_prompt(prompt, reply_to)
+        reply_saved = _reply_public(reply_to)
         saved_attachments = [
             {
                 "kind": "image" if row.get("kind") == "image" else ("file" if row.get("kind") == "file" else "folder"),
@@ -1490,7 +1602,7 @@ class Handler(BaseHTTPRequestHandler):
             device_id=device_id,
             started=started.isoformat(),
             attachments=saved_attachments,
-            reply_to=reply_to,
+            reply_to=reply_saved,
         )
         self._note_device(device_id, user_agent=user_agent, language=language)
         self._emit_progress("Working…", model="")
@@ -1514,7 +1626,20 @@ class Handler(BaseHTTPRequestHandler):
         logger.add_listener(on_log)
         try:
             try:
-                if blackboard.wants_rename(prompt):
+                if quick_reply:
+                    quick = models.generate_quick(prompt)
+                    answer = str(quick.get("text") or "").strip()
+                    if not quick.get("ok") or not answer:
+                        text = (
+                            "Shorten your draft to use the loaded model."
+                            if quick.get("error") == "quick_prompt_too_long"
+                            else "The loaded model couldn't give a quick reply. Your draft was kept."
+                        )
+                        self._sse("error", {"text": text})
+                        self._sse("done", {"ok": False})
+                        return
+                    result = {"ok": True, "answer": answer, "shape": "quick_reply"}
+                elif blackboard.wants_rename(prompt):
                     result = blackboard.rename_notebook_turn(
                         prompt,
                         status,
@@ -1524,7 +1649,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 elif skill_id == "planner":
                     result = planner.run_planner_session(
-                        skills.strip_marks(prompt),
+                        skills.strip_marks(work_prompt),
                         status,
                         device_id=device_id,
                         no_model=NO_MODEL,
@@ -1572,6 +1697,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse("error", {"text": text})
                 self._sse("done", {"ok": False})
                 return
+            if expenses and photo and not result.get("ok") and any(
+                code in expense.PHOTO_ERRORS for code in result.get("notices") or []
+            ):
+                self._sse("error", {"text": result["answer"], "run_id": result["run_id"]})
+                self._sse("done", {"ok": False})
+                return
             finished = datetime.now(timezone.utc)
             run_id = str(result.get("run_id") or "").strip() or ("run_" + secrets.token_hex(8))
             documents = _store_turn_pdfs(device_id, run_id, list(result.get("documents") or []))
@@ -1581,7 +1712,7 @@ class Handler(BaseHTTPRequestHandler):
                 "started": started.isoformat(),
                 "elapsed_s": max(0, int((finished - started).total_seconds())),
                 "prompt": shown,
-                "reply_to": reply_to,
+                "reply_to": reply_saved,
                 "attachments": saved_attachments,
                 "answer": result.get("answer") or "",
                 "thread_id": result.get("thread_id"),
@@ -1773,7 +1904,16 @@ class Handler(BaseHTTPRequestHandler):
                 pending = ""
         return label, files
 
-    def _upload(self, *, kind: str) -> None:
+    def _upload(self, *, kind: str, check_only: bool = False) -> None:
+        if kind == "image" and (ocr_error := expense.photo_ocr_error()):
+            persist.ensure_connected()
+            run_id = expense.audit_photo_failure(ocr_error, stage="upload")
+            self.close_connection = True
+            self._send_json(503, {"ok": False, "error": ocr_error, "run_id": run_id})
+            return
+        if check_only:
+            self._send_json(200, {"ok": True})
+            return
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except ValueError:

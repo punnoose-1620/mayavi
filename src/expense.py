@@ -1,17 +1,25 @@
 """Host expenses turn: optional OCR, then the local GGUF extracts English fields.
 
-Photo present → crop/B&W → Unlimited-OCR → unload OCR → GGUF.
+Photo present → crop/B&W → local OCR → GGUF.
 No photo → skip OCR, user text only to the GGUF.
-They never share RAM. Agents never import this file.
+Unlimited-OCR and the GGUF never share RAM. Agents never import this file.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
+import shutil
+import subprocess
+import time
+from functools import lru_cache
+from importlib.util import find_spec
 from typing import Any, Callable
 
 import bill_image
+import logger
 import persist_expenses as expenses
 import unlimited_ocr
 from skills.host import ModelSession, result
@@ -58,6 +66,89 @@ _EXTRACT = (
 
 _OCR_CAP = 12_000
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
+
+PHOTO_ERRORS = {
+    "ocr_weights_missing": "Receipt OCR is unavailable. Install Tesseract on the server or set up Unlimited-OCR. You can still type the expense.",
+    "ocr_runtime_unavailable": "Receipt OCR is unavailable on this server. Install Tesseract or enable the Unlimited-OCR CUDA runtime. You can still type the expense.",
+    "ocr_language_unavailable": "The server is missing a Tesseract language pack for receipts. You can still type the expense.",
+    "ocr_failed": "The server couldn't read the receipt photo. Try a clearer photo or type the expense.",
+    "unsupported_image": "The server couldn't decode this photo. Try JPEG or PNG, or type the expense.",
+}
+
+
+@lru_cache(maxsize=1)
+def _unlimited_runtime() -> bool:
+    if not all(find_spec(name) for name in ("torch", "torchvision", "transformers", "einops", "addict")):
+        return False
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _photo_ocr_backend() -> tuple[str, str]:
+    if unlimited_ocr.ready():
+        if _unlimited_runtime():
+            return "unlimited", ""
+        err = "ocr_runtime_unavailable"
+    else:
+        err = "ocr_weights_missing"
+    executable = shutil.which("tesseract")
+    if not executable:
+        return "", err
+    names = _tesseract_languages(executable, os.environ.get("TESSDATA_PREFIX", ""), int(time.monotonic() // 30))
+    if not set(_receipt_language().split("+")).issubset(names):
+        return "", "ocr_language_unavailable"
+    return "tesseract", executable
+
+
+def _receipt_language() -> str:
+    return os.environ.get("MAYAVI_RECEIPT_OCR_LANGUAGE", "").strip() or "eng"
+
+
+@lru_cache(maxsize=8)
+def _tesseract_languages(executable: str, data_prefix: str, cache_window: int) -> frozenset[str]:
+    try:
+        done = subprocess.run(
+            [executable, "--list-langs"], capture_output=True, encoding="utf-8",
+            errors="replace", timeout=3, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    return frozenset(line.strip() for line in done.stdout.splitlines()[1:] if line.strip())
+
+
+def photo_ocr_error() -> str:
+    backend, detail = _photo_ocr_backend()
+    return "" if backend else detail
+
+
+def audit_photo_failure(code: str, *, stage: str) -> str:
+    run_id = "run_" + secrets.token_hex(8)
+    if code not in PHOTO_ERRORS:
+        code = "ocr_failed"
+    stage = stage if stage in {"upload", "turn", "read"} else "read"
+    logger.writeEventLog(
+        event="expense", tool="receipt_ocr", status="fail",
+        run_id=run_id, agent_name="expenses", summary=f"stage={stage} error={code}",
+    )
+    return run_id
+
+
+def _photo_failure(code: str) -> dict:
+    out = result("expenses", PHOTO_ERRORS[code], ok=False, notices=[code])
+    out["run_id"] = audit_photo_failure(code, stage="read")
+    return out
+
+
+def _tesseract(path, executable: str) -> list[str]:
+    done = subprocess.run(
+        [executable, str(path), "stdout", "-l", _receipt_language(), "--psm", "6"],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=True,
+    )
+    return done.stdout.splitlines()
 
 
 def run_expense(
@@ -108,6 +199,9 @@ def _ocr_lines(
         return [line.strip() for line in body.splitlines() if line.strip()] if body else []
     if not photo:
         return []
+    backend, detail = _photo_ocr_backend() if ocr is None else ("injected", "")
+    if not backend:
+        return _photo_failure(detail)
     status("Preparing the receipt")
     path = None
     try:
@@ -117,29 +211,25 @@ def _ocr_lines(
     except Exception:
         pass
     try:
-        path = bill_image.prepare(photo)
+        try:
+            path = bill_image.prepare(photo)
+        except ValueError:
+            return _photo_failure("unsupported_image")
         status("Reading the receipt")
         if ocr is not None:
             rows = ocr(path)
+        elif backend == "tesseract":
+            rows = _tesseract(path, detail)
         else:
-            if not unlimited_ocr.ready():
-                return result(
-                    "expenses",
-                    "OCR weights are missing. Put Baidu Unlimited-OCR files in models/UnlimitedOcr/.",
-                    ok=False,
-                    notices=["ocr_weights_missing"],
-                )
             rows = unlimited_ocr.unlimitedOcr(path)
-    except ValueError as exc:
-        return result("expenses", f"That photo could not be read ({exc}).", ok=False, notices=["unsupported_image"])
-    except RuntimeError as exc:
-        return result("expenses", f"OCR failed ({exc}).", ok=False, notices=["ocr_failed"])
-    except Exception as exc:
-        return result("expenses", f"OCR failed ({type(exc).__name__}).", ok=False, notices=["ocr_failed"])
+        lines = [str(line).strip() for line in (rows or []) if str(line).strip()]
+        return lines or _photo_failure("ocr_failed")
+    except Exception:
+        return _photo_failure("ocr_failed")
     finally:
         bill_image.cleanup(path)
-        unlimited_ocr.unload()
-    return [str(line).strip() for line in (rows or []) if str(line).strip()]
+        if backend == "unlimited":
+            unlimited_ocr.unload()
 
 
 def _run(complete, note: str, ocr_body: str, status, *, device_id: str, photo: bool) -> dict:

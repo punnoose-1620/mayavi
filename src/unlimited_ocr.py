@@ -7,8 +7,11 @@ Does not download weights. Hugging Face fetch is manual.
 from __future__ import annotations
 
 import gc
+import json
 import threading
+from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import config
@@ -19,21 +22,20 @@ _tokenizer: Any = None
 _PROMPT = "<image>document parsing."
 
 
-def weights_dir() -> Path:
-    candidates: list[Path] = []
-    if config.MODELS_DIR is not None:
-        candidates.append(Path(config.MODELS_DIR) / "UnlimitedOcr")
-    candidates.append(config.REPO_ROOT / "models" / "UnlimitedOcr")
-    for path in candidates:
-        if _has_weights(path):
-            return path
-    for path in candidates:
-        path.mkdir(parents=True, exist_ok=True)
-    return candidates[0]
+def weights_dir() -> Path | None:
+    if config.OCR_DIR is not None:
+        candidates = [config.OCR_DIR]
+    else:
+        candidates = [
+            root / "UnlimitedOcr"
+            for root in (config.MODELS_DIR, config.BACKUP_MODELS_DIR, config.REPO_ROOT / "models")
+            if root is not None
+        ]
+    return next((path for path in dict.fromkeys(candidates) if _has_weights(path)), None)
 
 
 def ready() -> bool:
-    return _has_weights(weights_dir())
+    return weights_dir() is not None
 
 
 def unlimitedOcr(image: Any) -> list[str]:
@@ -67,11 +69,43 @@ def unload() -> None:
 
 
 def _has_weights(path: Path) -> bool:
-    if not path.is_dir():
+    try:
+        for name in (
+            "config.json", "tokenizer.json", "tokenizer_config.json",
+            "modeling_unlimitedocr.py", "modeling_deepseekv2.py",
+            "configuration_deepseek_v2.py", "deepencoder.py", "conversation.py",
+        ):
+            asset = path / name
+            if not asset.is_file() or asset.stat().st_size == 0:
+                return False
+        single = path / "model.safetensors"
+        if single.exists():
+            return _complete_safetensors(single)
+        index = json.loads((path / "model.safetensors.index.json").read_text(encoding="utf-8"))
+        shards = set(index["weight_map"].values())
+        return bool(shards) and all(
+            name == Path(name).name and name.endswith(".safetensors")
+            and _complete_safetensors(path / name) for name in shards
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
         return False
-    if (path / "config.json").is_file():
-        return True
-    return any(path.glob("*.safetensors")) or any(path.glob("*.bin"))
+
+
+def _complete_safetensors(path: Path) -> bool:
+    meta = path.stat()
+    return _checkpoint_length_ok(path, meta.st_size, meta.st_mtime_ns)
+
+
+@lru_cache(maxsize=32)
+def _checkpoint_length_ok(path: Path, size: int, modified: int) -> bool:
+    """Reject partial downloads without reading or hashing the tensor data."""
+    with path.open("rb") as stream:
+        header_bytes = int.from_bytes(stream.read(8), "little")
+        if not 0 < header_bytes <= min(size - 8, 100_000_000):
+            return False
+        header = json.loads(stream.read(header_bytes))
+    end = max((value["data_offsets"][1] for name, value in header.items() if name != "__metadata__"), default=0)
+    return end > 0 and size == 8 + header_bytes + end
 
 
 def _as_path(image: Any) -> Path:
@@ -97,15 +131,11 @@ def _infer(path: Path) -> str:
     from transformers import AutoModel, AutoTokenizer
 
     root = weights_dir()
-    if not _has_weights(root):
+    if root is None:
         raise RuntimeError("ocr_weights_missing")
-    use_cuda = bool(torch.cuda.is_available())
-    if use_cuda and torch.cuda.is_bf16_supported():
-        dtype = torch.bfloat16
-    elif use_cuda:
-        dtype = torch.float16
-    else:
-        dtype = torch.float32
+    if not torch.cuda.is_available():
+        raise RuntimeError("ocr_runtime_unavailable")
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     with _LOCK:
         global _model, _tokenizer
         if _tokenizer is None:
@@ -120,28 +150,19 @@ def _infer(path: Path) -> str:
                 "local_files_only": True,
                 "torch_dtype": dtype,
             }
-            try:
-                loaded = AutoModel.from_pretrained(str(root), use_safetensors=True, **kwargs)
-            except Exception:
-                loaded = AutoModel.from_pretrained(str(root), **kwargs)
-            loaded = loaded.eval()
-            if use_cuda:
-                loaded = loaded.cuda()
-            _model = loaded
+            _model = AutoModel.from_pretrained(str(root), use_safetensors=True, **kwargs).eval().cuda()
         model = _model
         tokenizer = _tokenizer
     infer = getattr(model, "infer", None)
     if not callable(infer):
         raise RuntimeError("ocr_infer_missing")
-    out_dir = path.parent / "ocr-out"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    try:
+    with TemporaryDirectory(prefix="ocr-", dir=path.parent) as output_path:
         with torch.no_grad():
             raw = infer(
                 tokenizer,
                 prompt=_PROMPT,
                 image_file=str(path),
-                output_path=str(out_dir),
+                output_path=output_path,
                 base_size=1024,
                 image_size=640,
                 crop_mode=True,
@@ -149,14 +170,9 @@ def _infer(path: Path) -> str:
                 no_repeat_ngram_size=35,
                 ngram_window=128,
                 save_results=False,
+                eval_mode=True,
             )
-    except TypeError:
-        with torch.no_grad():
-            raw = infer(tokenizer, prompt=_PROMPT, image_file=str(path))
-    text = _result_text(raw)
-    if not text:
-        text = _read_sidecar(out_dir)
-    return text
+        return _result_text(raw) or _read_sidecar(Path(output_path))
 
 
 def _result_text(raw: Any) -> str:

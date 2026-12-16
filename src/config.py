@@ -35,6 +35,7 @@ WORKSPACE = _env_path("MAYAVI_WORKSPACE", _RUNTIME / "input")
 OUTPUTS = _env_path("MAYAVI_OUTPUTS", _RUNTIME / "outputs")
 MODELS_DIR = _env_path("MODELS_DIR")
 BACKUP_MODELS_DIR = _env_path("BACKUP_MODELS_DIR")
+OCR_DIR = _env_path("MAYAVI_OCR_DIR")
 HF_TOKEN = os.environ.get("HF_TOKEN")
 ALLOW_HF_DOWNLOAD = os.environ.get("MAYAVI_HF_DOWNLOAD", "").strip() in {"1", "true", "yes"}
 # Downloads are always hashed. Re-hashing multi-GB weights on every load is opt-in.
@@ -118,6 +119,8 @@ def refresh_paths() -> None:
         blocked.append(MODELS_DIR)
     if BACKUP_MODELS_DIR is not None:
         blocked.append(BACKUP_MODELS_DIR)
+    if OCR_DIR is not None:
+        blocked.append(OCR_DIR)
     BLOCKED_PATHS = blocked
 
 
@@ -137,7 +140,7 @@ def use_temp(root: Path, *, allow_hf: bool = False) -> None:
     """Point all mutable state at a temp tree (tests)."""
     global DATA_DIR, LOG_DIR, SESSION_DIR, TOKEN_DIR, THREADS_DIR, UI_SESSION_DIR, CREATED_INDEX
     global SANDBOX_ROOT, WORKSPACE, OUTPUTS, ALLOW_HF_DOWNLOAD
-    global MODELS_DIR, BACKUP_MODELS_DIR, MODELS_JSON
+    global MODELS_DIR, BACKUP_MODELS_DIR, OCR_DIR, MODELS_JSON
     root = Path(root).resolve()
     DATA_DIR = root / "runtime" / "state"
     LOG_DIR = DATA_DIR / "logs"
@@ -151,6 +154,7 @@ def use_temp(root: Path, *, allow_hf: bool = False) -> None:
     OUTPUTS = root / "runtime" / "outputs"
     MODELS_DIR = None
     BACKUP_MODELS_DIR = None
+    OCR_DIR = None
     ALLOW_HF_DOWNLOAD = allow_hf
     # Pin rewrites are real writes; keep them off the tracked manifest. Strip the pins too, so a
     # real run that has already recorded sizes cannot make the fake GGUFs in tests look tampered.

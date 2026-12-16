@@ -149,7 +149,7 @@ def loaded_short_name() -> str:
     return short_model_name(Path(_LOADED_PATH).name)
 
 
-def loadable_models() -> list[dict[str, Any]]:
+def loadable_models(*, include_loaded: bool = True) -> list[dict[str, Any]]:
     """Unique on-disk GGUFs that fit free RAM (file * 1.2 + 2 GB). Largest first."""
     found: dict[str, dict[str, Any]] = {}
     for role, spec in (load_manifest().get("roles") or {}).items():
@@ -171,7 +171,7 @@ def loadable_models() -> list[dict[str, Any]]:
                 "bytes": size,
                 "filename": filename,
             }
-    if _LOADED_PATH is not None:
+    if include_loaded and _LOADED_PATH is not None:
         try:
             path = Path(_LOADED_PATH)
             if path.is_file():
@@ -698,7 +698,7 @@ def embed(texts: list[str]) -> dict[str, Any]:
         _INFER_LOCK.release()
 
 
-def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]] | None = None, agent_name: str | None = None, **kwargs: Any) -> dict[str, Any]:
+def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]] | None = None, agent_name: str | None = None, *, quick: bool = False, **kwargs: Any) -> dict[str, Any]:
     run_id, agent = _ctx()
     if agent_name:
         agent = agent_name
@@ -723,7 +723,8 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
             messages = [{"role": "user", "content": prompt or ""}]
         payload = _fold_system_messages(messages) if _NO_SYSTEM_ROLE else list(messages)
         if _available_ram() < GENERATE_MIN_AVAILABLE:
-            unloadModel()
+            if not quick:
+                unloadModel()
             return logger.finish(
                 event="tool",
                 tool="generate",
@@ -731,6 +732,8 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
                 agent_name=agent,
                 result={"ok": False, "error": "ram_dropped", "role": role},
             )
+        if quick:
+            _LLM.reset()
         try:
             out = _LLM.create_chat_completion(
                 messages=payload,
@@ -765,7 +768,30 @@ def generate(role: str, prompt: str | None = None, messages: list[dict[str, str]
             result={"ok": False, "error": type(exc).__name__, "role": role},
         )
     finally:
-        _INFER_LOCK.release()
+        try:
+            if quick and _LLM is not None:
+                _LLM.reset()
+        finally:
+            _INFER_LOCK.release()
+
+
+def has_warm_model() -> bool:
+    return bool(_LLM is not None and _LOADED_ROLE and not _INFER_LOCK.locked())
+
+
+def generate_quick(prompt: str) -> dict[str, Any]:
+    """Answer one short, independent prompt without changing the loaded model."""
+    role = _LOADED_ROLE
+    if not role or not has_warm_model():
+        return {"ok": False, "error": "not_loaded"}
+    messages = [
+        {"role": "system", "content": "Answer the user briefly. You have no tools or conversation history."},
+        {"role": "user", "content": prompt},
+    ]
+    limit = 192
+    if sum(_estimate_tokens(item["content"]) for item in messages) + limit + 96 > (_LOADED_N_CTX or 0):
+        return {"ok": False, "error": "quick_prompt_too_long"}
+    return generate(role, messages=messages, agent_name="quick_reply", max_tokens=limit, quick=True)
 
 
 def generate_open(

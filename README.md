@@ -7,7 +7,7 @@ Local multi-agent runtime that routes a user request into a **small**, **medium*
 
 It is designed to run on a single machine (overnight / sequential). It does **not** keep five models in RAM. Weights come from Hugging Face as GGUF files. Inference uses llama.cpp (`llama-cpp-python`).
 
-Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.md), newest version **first**. The current feature set is **1.3.26**.
+Release history lives in [`documentation/CHANGELOG.md`](documentation/CHANGELOG.md), newest version **first**. The current feature set is **1.3.27**.
 
 ## Documentation
 
@@ -154,11 +154,15 @@ Extra clients can call the same slice over stdio MCP (`python src/mcp_server.py`
 
 Copy `.env.example` to `.env`. **Never put secrets in `.env.example`.** `.env` is gitignored. The app loads it from the repo root.
 
+For receipt photos, see [Expenses OCR setup](models/UnlimitedOcr/README.txt). On CPU-only hosts, install Tesseract instead of downloading the CUDA checkpoint. Typed expenses do not require OCR.
+
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face **Read** token. Required for gated Llama/Gemma downloads. Never logged. |
 | `MODELS_DIR` | Primary/USB GGUF library (14B coder + planners). Optional until the USB set exists. If that folder has `models.json`, the factory uses it. |
 | `BACKUP_MODELS_DIR` | Small SSD copies (3B set). Point this at `models` for the local backup download. |
+| `MAYAVI_OCR_DIR` | Optional host path to the complete Baidu Unlimited-OCR checkpoint. |
+| `MAYAVI_RECEIPT_OCR_LANGUAGE` | Tesseract language code(s) for receipts, such as `eng+swe`. Default `eng`; the corresponding language packs must be installed. |
 | `MAYAVI_WORKSPACE` | **Input** root agents may **read** (`runtime/input/` by default). |
 | `MAYAVI_OUTPUTS` | **Output** root for **writes** (`runtime/outputs/` by default). |
 | `MAYAVI_CAREER_OPS_ROOT` | Optional path to a career-ops checkout. When unset, Mayavi looks for a sibling folder named `career-ops`. `CAREER_OPS_ROOT` is also accepted. |

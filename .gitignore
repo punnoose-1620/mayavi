@@ -235,7 +235,9 @@ __marimo__/
 token_google_*.json
 token_ms_*.json
 createdIndex.json
-/tests
+/tests/*
+!/tests/test_composer_capacity.py
+!/tests/test_receipt_ocr.py
 /inputs
 /input
 /state

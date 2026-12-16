@@ -397,6 +397,23 @@
       margin: 8px 0 0;
     }
     #attach-strip[hidden] { display: none !important; }
+    #reply-note {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 28px;
+      margin: 8px 0 0;
+      color: var(--text);
+      font-size: 13px;
+    }
+    #reply-note[hidden] { display: none !important; }
+    #reply-note > i { color: var(--accent); width: 16px; text-align: center; }
+    #reply-note-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .attach-chip {
       display: flex;
       align-items: center;
@@ -429,6 +446,10 @@
       gap: 8px;
       margin-top: 12px;
     }
+    #composer-notices { margin-top: 6px; color: var(--muted); font-size: 13px; }
+    #composer-notices [role="status"]:empty { display: none; }
+    #quick-reply { margin-top: 4px; }
+    #quick-reply[hidden] { display: none; }
     #prompt-box {
       position: relative;
       flex: 1;
@@ -873,7 +894,9 @@
     html.compact .clear-pick { width: 44px; height: 44px; flex-basis: 44px; }
     html.compact .pick-list { max-width: 100%; }
     html.compact .chip-clear { width: 44px; height: 44px; flex-basis: 44px; }
+    html.compact #reply-note { min-height: 44px; }
     html.compact #attach-strip { order: 3; margin-top: 0; }
+    html.compact #reply-note { order: 4; margin-top: 0; }
     html.compact #prompt-tools button { width: 44px; height: 44px; }
     html.compact #repo-wrap {
       min-width: 0;
@@ -885,10 +908,12 @@
       font-size: 16px;
     }
     html.compact #composer {
-      order: 4;
+      order: 5;
       margin-top: 0;
       align-items: stretch;
     }
+    html.compact #composer-notices { order: 6; margin-top: 0; }
+    html.compact #quick-reply { min-height: 44px; }
     html.compact #tools-toggle { order: 0; }
     html.compact #tools { order: 1; }
     html.compact #notebook-row { order: 2; }
@@ -965,11 +990,11 @@
       <span>1 image selected</span>
       <button type="button" class="chip-clear" data-clear="photo" aria-label="Clear image"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
-    <div class="attach-chip" id="chip-reply" hidden>
-      <i class="fa-solid fa-reply" aria-hidden="true"></i>
-      <span id="chip-reply-label">Replying</span>
-      <button type="button" class="chip-clear" data-clear="reply" id="chip-reply-clear" aria-label="Cancel reply"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-    </div>
+  </div>
+  <div id="reply-note" hidden>
+    <i class="fa-solid fa-reply" aria-hidden="true"></i>
+    <span id="reply-note-label">Replying</span>
+    <button type="button" class="chip-clear" data-clear="reply" id="reply-note-clear" aria-label="Cancel reply"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
   </div>
   <div id="composer">
     <div id="prompt-box">
@@ -992,6 +1017,11 @@
       </div>
     </div>
     <button id="send" type="button">Send</button>
+  </div>
+  <div id="composer-notices" hidden>
+    <div id="capacity-note" role="status"></div>
+    <div id="ocr-note" role="status"></div>
+    <button id="quick-reply" type="button" class="pick" hidden>Quick reply with loaded model</button>
   </div>
   <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.html" hidden>
   <input id="attach-input" type="file" webkitdirectory directory multiple hidden>
@@ -1031,6 +1061,35 @@
     const logEl = document.getElementById("log");
     const promptEl = document.getElementById("prompt");
     const sendEl = document.getElementById("send");
+    const composerNotices = document.getElementById("composer-notices");
+    const capacityNote = document.getElementById("capacity-note");
+    const ocrNote = document.getElementById("ocr-note");
+    const quickReplyEl = document.getElementById("quick-reply");
+    let sending = false;
+    let chatCapacity = null;
+    let receiptOcrError = "";
+    let healthRequest = 0;
+    const OCR_MESSAGES = {
+      ocr_weights_missing: "Receipt OCR is unavailable. The server needs Tesseract or Unlimited-OCR weights. You can still type the expense.",
+      ocr_runtime_unavailable: "Receipt OCR is unavailable. The server needs Tesseract or a working CUDA OCR runtime. You can still type the expense.",
+      ocr_language_unavailable: "The server is missing a Tesseract language pack for receipts. You can still type the expense.",
+    };
+
+    function refreshComposer() {
+      let note = "";
+      if (!sending) {
+        if (chatCapacity === "active") note = "The home server is busy with another task. Wait for it to finish.";
+        else if (chatCapacity === "warm") note = "A model is idle in memory. A quick reply uses only the draft text, with no tools or attachments.";
+        else if (chatCapacity === "unavailable") note = "No local model fits in the available RAM. Wait for memory to free up.";
+      }
+      const photoNote = expensesEl.checked ? (OCR_MESSAGES[receiptOcrError] || "") : "";
+      quickReplyEl.hidden = sending || chatCapacity !== "warm";
+      quickReplyEl.disabled = !promptEl.value.trim();
+      if (capacityNote.textContent !== note) capacityNote.textContent = note;
+      if (ocrNote.textContent !== photoNote) ocrNote.textContent = photoNote;
+      composerNotices.hidden = !note && !photoNote;
+      sendEl.disabled = sending || (chatCapacity !== null && chatCapacity !== "ready");
+    }
     const threadEl = document.getElementById("thread");
     const codingEl = document.getElementById("coding");
     const jobEl = document.getElementById("job");
@@ -1189,6 +1248,7 @@
       if (seedWrap.classList.contains("picked")) bits.push("Project");
       if (threadEl.value) bits.push("Notebook");
       label.textContent = bits.length ? bits.join(" · ") : "Options";
+      refreshComposer();
     }
 
     codingEl.addEventListener("change", () => { syncModes(codingEl.checked ? "coding" : ""); rememberUpdate(); });
@@ -1436,6 +1496,7 @@
           no_readable_files: "No pdf, docx, xlsx, txt, md, csv, or html files were in that selection.",
           file_too_large: "That upload is too large.",
           one_file: "Select one file.",
+          ...OCR_MESSAGES,
         };
         throw new Error(known[data.error] || data.error || "Upload failed");
       }
@@ -1558,9 +1619,7 @@
       }
       document.getElementById("chip-folder-name").textContent = folderText;
       photoChip.hidden = !held.photo;
-      const replyChip = document.getElementById("chip-reply");
-      if (replyChip) replyChip.hidden = !pendingReply;
-      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden && (!replyChip || replyChip.hidden);
+      attachStrip.hidden = fileChip.hidden && folderChip.hidden && photoChip.hidden;
       cameraBtn.hidden = Boolean(held.photo);
       refreshToolsToggle();
     }
@@ -2179,16 +2238,16 @@
 
     function setPendingReply(value) {
       pendingReply = value && value.id ? value : null;
-      const label = document.getElementById("chip-reply-label");
+      const note = document.getElementById("reply-note");
+      const label = document.getElementById("reply-note-label");
+      if (note) note.hidden = !pendingReply;
       if (label) {
         if (!pendingReply) label.textContent = "Replying";
         else {
           const who = pendingReply.side === "you" ? "You" : "Model";
-          const bit = String(pendingReply.preview || "").split("\n")[0];
-          label.textContent = bit ? ("Replying to " + who + " · " + bit) : ("Replying to " + who);
+          label.textContent = "Replying to " + who;
         }
       }
-      refreshAttachStrip();
     }
 
     function jumpToTurn(id, side) {
@@ -2415,9 +2474,12 @@
       reply.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const typed = promptEl.value;
         setPendingReply(replySnapshot(turn, "model"));
+        if (promptEl.value !== typed) promptEl.value = typed;
         if (isPlannerTurn(turn) && turn.thread_id) applyPlannerNotebook(turn.thread_id);
         promptEl.focus();
+        try { promptEl.setSelectionRange(typed.length, typed.length); } catch (e) {}
       });
       const copy = iconButton("fa-copy", "Copy");
       copy.addEventListener("click", async () => {
@@ -2571,7 +2633,8 @@
     }
 
     async function watchActive(seenCount) {
-      sendEl.disabled = true;
+      sending = true;
+      refreshComposer();
       while (true) {
         await sleep(1000);
         let data;
@@ -2605,7 +2668,9 @@
         /* keep the recovered user turn; buttons stay as painted */
       }
       clearProgress();
-      sendEl.disabled = false;
+      sending = false;
+      refreshComposer();
+      loadHealth().catch(() => {});
       promptEl.focus();
     }
 
@@ -2650,103 +2715,111 @@
       refreshToolsToggle();
     }
 
-    async function send() {
-      const prompt = promptEl.value.trim();
-      const updating = updateEl.checked;
-      const skillId = selectedSkill();
-      const loggingExpenses = expensesEl.checked;
-      if ((!prompt && !updating && !skillId && !(loggingExpenses && held.photo)) || sendEl.disabled) return;
+    async function send(quick = false) {
+      const draft = promptEl.value;
+      const prompt = draft.trim();
+      const updating = !quick && updateEl.checked;
+      const skillId = quick ? "" : selectedSkill();
+      const loggingExpenses = !quick && expensesEl.checked;
+      if (quick ? (quickReplyEl.hidden || quickReplyEl.disabled) :
+          ((!prompt && !updating && !skillId && !(loggingExpenses && held.photo)) || sendEl.disabled)) return;
       if (isCompact()) setToolsOpen(false);
-      sendEl.disabled = true;
+      sending = true;
+      refreshComposer();
       clearError();
       let host = null;
       let answered = false;
       let failed = false;
-      const replyTo = pendingReply;
-      setPendingReply(null);
+      const replyTo = quick ? null : pendingReply;
+      if (!quick) setPendingReply(null);
       const undo = (text) => {
         if (answered || failed) return;
         failed = true;
         if (host) host.remove();
         host = null;
-        setPendingReply(replyTo);
+        if (!quick) setPendingReply(replyTo);
         clearProgress();
-        try {
-          const saved = localStorage.getItem(DRAFT_KEY);
-          promptEl.value = saved != null ? saved : prompt;
-        } catch (e) {
-          promptEl.value = prompt;
-        }
+        if (!promptEl.value) promptEl.value = draft;
+        fitPrompt();
         showError(text);
       };
       try {
-        if (held.photo && !loggingExpenses) {
-          undo("Photo is only used with Expenses for now.");
-          return;
-        }
         let photoUpload = null;
-        if (loggingExpenses && held.photo) {
-          photoUpload = await uploadPicked("/upload-photo", [{ file: held.photo, rel: held.photo.name }], held.photo.name);
-        }
-        if (held.file && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
-          fileUpload = await uploadPicked("/upload-file", [{ file: held.file, rel: held.file.name }], held.file.name);
-        } else if (fileHandle && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
-          try {
-            fileUpload = await uploadHandle(fileHandle, "/upload-file");
-          } catch (err) {
-            if (err && err.name === "NotFoundError") await dropHandle("file");
-            undo(err && err.name === "NotFoundError"
-              ? "That selection is no longer available. Select it again."
-              : "Select the file again. The browser did not allow the saved file to be read.");
+        if (!quick) {
+          if (held.photo && !loggingExpenses) {
+            undo("Photo is only used with Expenses for now.");
             return;
           }
-        }
-        if (held.folder && allowChatFolder()) {
-          const label = (held.folder[0].rel || "").split(/[\\/]/)[0] || held.folder[0].file.name;
-          folderUpload = await uploadPicked("/upload-folder", held.folder.slice(0, 40), label);
-        } else if (folderHandle && allowChatFolder()) {
-          try {
-            folderUpload = await uploadHandle(folderHandle, "/upload-folder");
-          } catch (err) {
-            if (err && err.name === "NotFoundError") await dropHandle("folder");
-            undo(err && err.name === "NotFoundError"
-              ? "That selection is no longer available. Select it again."
-              : "Select the folder again. The browser did not allow the saved folder to be read.");
+          if (loggingExpenses && held.photo) {
+            const check = await fetch("/upload-photo?check=1", { method: "POST" });
+            if (!check.ok) {
+              const status = await check.json().catch(() => ({}));
+              throw new Error(OCR_MESSAGES[status.error] || "The server could not check receipt OCR. Try again or type the expense.");
+            }
+            photoUpload = await uploadPicked("/upload-photo", [{ file: held.photo, rel: held.photo.name }], held.photo.name);
+          }
+          if (held.file && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
+            fileUpload = await uploadPicked("/upload-file", [{ file: held.file, rel: held.file.name }], held.file.name);
+          } else if (fileHandle && !jobEl.checked && !selectedSkill() && !loggingExpenses) {
+            try {
+              fileUpload = await uploadHandle(fileHandle, "/upload-file");
+            } catch (err) {
+              if (err && err.name === "NotFoundError") await dropHandle("file");
+              undo(err && err.name === "NotFoundError"
+                ? "That selection is no longer available. Select it again."
+                : "Select the file again. The browser did not allow the saved file to be read.");
+              return;
+            }
+          }
+          if (held.folder && allowChatFolder()) {
+            const label = (held.folder[0].rel || "").split(/[\\/]/)[0] || held.folder[0].file.name;
+            folderUpload = await uploadPicked("/upload-folder", held.folder.slice(0, 40), label);
+          } else if (folderHandle && allowChatFolder()) {
+            try {
+              folderUpload = await uploadHandle(folderHandle, "/upload-folder");
+            } catch (err) {
+              if (err && err.name === "NotFoundError") await dropHandle("folder");
+              undo(err && err.name === "NotFoundError"
+                ? "That selection is no longer available. Select it again."
+                : "Select the folder again. The browser did not allow the saved folder to be read.");
+              return;
+            }
+          }
+          if (codingEl.checked && held.seed) {
+            const label = (held.seed[0].rel || "").split(/[\\/]/)[0] || held.seed[0].file.name;
+            seedUpload = await uploadPicked("/upload-folder", held.seed.slice(0, 40), label);
+          } else if (codingEl.checked && seedHandle) {
+            try {
+              seedUpload = await uploadHandle(seedHandle, "/upload-folder");
+            } catch (err) {
+              if (err && err.name === "NotFoundError") await dropHandle("seed");
+              undo(err && err.name === "NotFoundError"
+                ? "That selection is no longer available. Select it again."
+                : "Select the project folder again. The browser did not allow the saved folder to be read.");
+              return;
+            }
+          }
+          if (updating && !fileUpload) {
+            undo("Select a resume file first.");
             return;
           }
-        }
-        if (codingEl.checked && held.seed) {
-          const label = (held.seed[0].rel || "").split(/[\\/]/)[0] || held.seed[0].file.name;
-          seedUpload = await uploadPicked("/upload-folder", held.seed.slice(0, 40), label);
-        } else if (codingEl.checked && seedHandle) {
-          try {
-            seedUpload = await uploadHandle(seedHandle, "/upload-folder");
-          } catch (err) {
-            if (err && err.name === "NotFoundError") await dropHandle("seed");
-            undo(err && err.name === "NotFoundError"
-              ? "That selection is no longer available. Select it again."
-              : "Select the project folder again. The browser did not allow the saved folder to be read.");
-            return;
-          }
-        }
-        if (updating && !fileUpload) {
-          undo("Select a resume file first.");
-          return;
         }
         host = card("you");
         addReplyRef(host, replyTo);
         if (photoUpload) appendSelection(host, photoUpload);
-        if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
-        if (folderUpload && allowChatFolder()) appendSelection(host, folderUpload);
-        if (codingEl.checked && seedUpload) appendSelection(host, seedUpload);
+        if (!quick) {
+          if (fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses) appendSelection(host, fileUpload);
+          if (folderUpload && allowChatFolder()) appendSelection(host, folderUpload);
+          if (codingEl.checked && seedUpload) appendSelection(host, seedUpload);
+        }
         add("msg", prompt || (updating ? "Update profile" : (loggingExpenses ? "Receipt" : "")), host);
-        promptEl.value = "";
+        if (promptEl.value === draft) promptEl.value = "";
         fitPrompt();
         setProgress("Working…", {});
         const res = await fetch("/turns", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(devicePayload({
+          body: JSON.stringify(devicePayload(quick ? { prompt, quick_reply: true } : {
             prompt,
             thread_id: threadEl.value || null,
             coding: codingEl.checked,
@@ -2765,11 +2838,14 @@
               : null,
             file_id: fileUpload && !jobEl.checked && !selectedSkill() && !loggingExpenses ? fileUpload.id : "",
             photo_id: loggingExpenses && photoUpload ? photoUpload.id : "",
-            reply_to: replyTo,
+            reply_to: replyTo && replyTo.id ? { id: replyTo.id } : null,
           })),
         });
         if (res.status === 409) {
-          undo("Busy — wait for the current turn to finish.");
+          const status = await res.json().catch(() => ({}));
+          if (status.chat_capacity) chatCapacity = status.chat_capacity;
+          undo(quick ? "Quick reply is no longer available. Your draft was kept."
+            : "The home server can't start this request right now. Your draft was kept.");
           return;
         }
         if (!res.ok || !res.body) {
@@ -2789,7 +2865,7 @@
             expenses_and_update: "Use Expenses or Update profile, not both.",
             expenses_and_skill: "Use Expenses or one skill, not both.",
             unsupported_image: "Use a photo of the receipt (jpeg, png, webp, or heic).",
-            ocr_weights_missing: "Put Baidu Unlimited-OCR weights in models/UnlimitedOcr/.",
+            ...OCR_MESSAGES,
             many_skills: "Turn on one skill at a time.",
             unknown_skill: "That skill is not installed.",
             git_and_folder: "Use a GitHub URL or a project folder, not both.",
@@ -2824,7 +2900,8 @@
             else if (ev === "answer") {
               answered = true;
               clearError();
-              await clearDraft();
+              if (!quick) await clearDraft();
+              else if (!promptEl.value) clearDraftPrompt();
               clearProgress();
               const bot = card("bot", payload.run_id);
               wirePlannerCard(bot, payload);
@@ -2856,7 +2933,9 @@
       } catch (err) {
         undo(String(err && err.message ? err.message : err));
       } finally {
-        sendEl.disabled = false;
+        sending = false;
+        refreshComposer();
+        loadHealth().catch(() => {});
         promptEl.focus();
       }
     }
@@ -2915,7 +2994,8 @@
       box.addEventListener("change", refreshToolsToggle);
     }
 
-    sendEl.addEventListener("click", send);
+    sendEl.addEventListener("click", () => send());
+    quickReplyEl.addEventListener("click", () => send(true));
     function fitPrompt() {
       const cap = isCompact() ? 120 : 160;
       promptEl.style.overflowY = "hidden";
@@ -2927,6 +3007,7 @@
     promptEl.addEventListener("input", () => {
       fitPrompt();
       try { localStorage.setItem(DRAFT_KEY, promptEl.value); } catch (e) {}
+      refreshComposer();
     });
     promptEl.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.shiftKey && !isCompact()) {
@@ -3021,17 +3102,27 @@
     }
 
     async function loadHealth() {
+      const request = ++healthRequest;
       try {
-        const res = await fetch("/health");
+        const res = await fetch("/health", { cache: "no-store" });
         const data = await res.json().catch(() => ({}));
+        if (request !== healthRequest) return;
+        if (res.ok) {
+          chatCapacity = data.chat_capacity || null;
+          receiptOcrError = data.receipt_ocr_error || "";
+          refreshComposer();
+        }
         paintHealth(data);
       } catch {
-        paintHealth({ net: false, mongo: false });
+        if (request === healthRequest) paintHealth({ net: false, mongo: false });
       }
     }
 
-    loadHealth().catch(() => {});
-    setInterval(() => { loadHealth().catch(() => {}); }, 15000);
+    async function pollHealth() {
+      await loadHealth();
+      setTimeout(pollHealth, chatCapacity && chatCapacity !== "ready" ? 3000 : 15000);
+    }
+    pollHealth();
     loadWebStatus().catch(() => {});
     loadGoogleStatus().catch(() => {});
   </script>
