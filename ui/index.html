@@ -82,7 +82,15 @@
     .health-flag.on { color: #8fdb9a; border-color: #2f6a3a; }
     .health-flag.off { color: #e08a8a; border-color: #6a2f2f; }
     #skill-checks label.warn-offline { color: #e6c35c; }
-    #profile-btn {
+    .header-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+      padding-left: 9px;
+      border-left: 1px solid var(--line);
+    }
+    .header-shortcut {
       position: relative;
       display: inline-flex;
       align-items: center;
@@ -97,8 +105,8 @@
       text-decoration: none;
       box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 2px 4px rgba(0, 0, 0, 0.4);
     }
-    #profile-btn:hover { background: #383838; }
-    #profile-btn .tip {
+    .header-shortcut:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .header-shortcut .tip {
       display: none;
       position: absolute;
       right: 0;
@@ -112,10 +120,12 @@
       font-size: 12px;
       white-space: nowrap;
       z-index: 5;
+      pointer-events: none;
     }
+    .header-shortcut:focus-visible .tip { display: block; }
     @media (hover: hover) and (pointer: fine) {
-      #profile-btn:hover .tip,
-      #profile-btn:focus-visible .tip { display: block; }
+      .header-shortcut:hover { background: #383838; }
+      .header-shortcut:hover .tip { display: block; }
     }
     #log {
       flex: 1;
@@ -824,7 +834,8 @@
       font-size: 13px;
       line-height: 1.3;
     }
-    html.compact #profile-btn {
+    html.compact .brand-subtitle { display: none; }
+    html.compact .header-shortcut {
       width: 44px;
       height: 44px;
       flex-basis: 44px;
@@ -934,18 +945,27 @@
 </head>
 <body>
   <header id="top">
-    <h1>Mayavi - Your personal AI Assistant</h1>
+    <h1>Mayavi<span class="brand-subtitle"> - Your personal AI Assistant</span></h1>
     <div id="health-flags" aria-label="Service status">
       <span id="flag-net" class="health-flag" title="Internet">Net</span>
       <span id="flag-mongo" class="health-flag" title="Database">DB</span>
     </div>
-    <a href="/career" aria-label="Career Search" title="Career Search" style="color:inherit; white-space:nowrap">
-      <i class="fa-solid fa-briefcase" aria-hidden="true"></i> Career
-    </a>
-    <a id="profile-btn" href="/profile" aria-label="View Profile">
-      <i class="fa-solid fa-user" aria-hidden="true"></i>
-      <span class="tip">View Profile</span>
-    </a>
+    <nav class="header-nav" aria-label="Mayavi pages">
+      <a class="header-shortcut" href="/career" aria-label="Career Search">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="7" width="18" height="14" rx="2"/>
+          <path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>
+        </svg>
+        <span class="tip" aria-hidden="true">Career Search</span>
+      </a>
+      <a id="profile-btn" class="header-shortcut" href="/profile" aria-label="View Profile">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8" r="4"/>
+          <path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>
+        </svg>
+        <span class="tip" aria-hidden="true">View Profile</span>
+      </a>
+    </nav>
   </header>
   <div id="log" aria-live="polite"><p class="empty">No messages yet…</p></div>
   <div id="dock">
@@ -1263,6 +1283,7 @@
       skillChecks.innerHTML = "";
       skillRows = [];
       for (const skill of list || []) {
+        if (skill.id === "career-ops") continue; // Career Search has its own page.
         const label = document.createElement("label");
         label.title = skill.title || "";
         label.dataset.baseTitle = skill.title || "";
@@ -3072,8 +3093,6 @@
       try { await loadThreads(); } catch (err) { add("progress", String(err)); }
       try { await loadHistory(); } catch (err) { add("progress", String(err)); }
     }).catch((err) => add("progress", String(err)));
-    const CAREER_OPS_OFFLINE =
-      "Without internet, Career-ops can score a pasted job, summarize the tracker, and draft a cover from pasted text. Checking a job URL and scanning portals need the internet.";
     const PLANNER_OFFLINE =
       "Planner cannot look up the web right now because of poor network connectivity. You can still plan from the brief and any uploaded files.";
 
@@ -3094,10 +3113,7 @@
       }
       for (const row of skillRows) {
         if (!row.label) continue;
-        if (row.id === "career-ops") {
-          row.label.classList.toggle("warn-offline", !netOn);
-          row.label.title = netOn ? (row.label.dataset.baseTitle || "") : CAREER_OPS_OFFLINE;
-        } else if (row.id === "planner") {
+        if (row.id === "planner") {
           row.label.classList.toggle("warn-offline", !netOn);
           row.label.title = netOn ? (row.label.dataset.baseTitle || "") : PLANNER_OFFLINE;
         }

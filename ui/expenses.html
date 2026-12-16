@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expenses · Mayavi</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 16px/1.5 system-ui, sans-serif;
+    background: #111518;
+    color: #eef2f5;
+    --panel: #1a2127;
+    --line: #394550;
+    --muted: #b4c2cd;
+    --accent: #a7d7fc;
+    --row: #1b262f;
+    --row-alt: #25333f;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; }
+  main { width: min(1120px, 100%); margin: auto; padding: 20px clamp(12px, 4vw, 36px) 48px; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: clamp(32px, 5vw, 44px); letter-spacing: -.035em; }
+  h2 { font-size: 1.2rem; }
+  h3 { font-size: .95rem; }
+  a { color: var(--accent); text-underline-offset: 3px; }
+  button, textarea, select { font: inherit; color: inherit; }
+  button, select {
+    min-height: 42px; border: 1px solid #536575; border-radius: 8px; background: #252e36;
+    padding: 7px 12px; cursor: pointer;
+  }
+  button:hover:not(:disabled), select:hover { background: #354553; }
+  button:disabled { border-style: dashed; color: var(--muted); cursor: not-allowed; background: #20252a; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .muted { color: var(--muted); }
+  .amount, .number, time { font-variant-numeric: tabular-nums; }
+  .amount { display: block; white-space: nowrap; font-weight: 650; }
+  .top, .row, .actions, .filters, .overview-header, .pagination {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .top, .overview-header, .pagination { justify-content: space-between; }
+  .top { min-height: 40px; }
+  .intro { margin: 14px 0 16px; }
+  .intro p { color: var(--muted); }
+  .preview { font-size: .8rem; color: #ffd18f; border: 1px solid #73604a; border-radius: 6px; padding: 2px 8px; }
+  .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  #composer { padding: 14px; }
+  .composer-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; align-items: end; }
+  textarea {
+    display: block; width: 100%; min-height: 56px; padding: 9px 11px; resize: vertical;
+    border: 1px solid #536575; border-radius: 8px; background: #13191e; margin-top: 5px;
+  }
+  .actions button { display: inline-flex; gap: 7px; align-items: center; justify-content: center; }
+  .actions svg { width: 16px; height: 16px; flex: none; }
+  .primary { background: var(--accent); border-color: var(--accent); color: #142231; font-weight: 650; }
+  .primary:hover:not(:disabled) { background: #d3ebff; }
+  .attachment { margin-top: 10px; font-size: .88rem; overflow-wrap: anywhere; }
+  .attachment button { min-height: 36px; padding: 4px 8px; }
+  #upload-message:not(:empty), #error:not(:empty) { margin-top: 10px; }
+  .error { color: #ffb0ac; }
+  .filters { margin: 18px 0 14px; }
+  .filters button[aria-pressed=true] { border-color: var(--accent); background: #284354; box-shadow: inset 0 -2px var(--accent); }
+  #loading { margin: 10px 0; }
+  #overview { padding: 16px; margin-bottom: 16px; }
+  .overview-header { margin-bottom: 12px; }
+  .overview-header p { font-size: .88rem; margin-top: 2px; }
+  .currency { font-size: .88rem; }
+  .insights { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; }
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 0; }
+  .metric { padding: 8px 10px; background: #131c22; border: 1px solid #334450; border-radius: 8px; min-width: 0; }
+  .metric:first-child { grid-column: 1 / -1; }
+  .metric dt { color: var(--muted); font-size: .84rem; }
+  .metric dd { margin: 2px 0 0; font-size: clamp(1.02rem, 3.8vw, 1.28rem); overflow-wrap: anywhere; }
+  .metric:first-child dd { font-size: clamp(1.3rem, 4vw, 1.65rem); }
+  .chart { min-width: 0; }
+  .chart ul { display: grid; gap: 5px; padding: 0; list-style: none; margin: 6px 0 0; }
+  .chart li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 9px; font-size: .83rem; }
+  .chart li span:first-child { overflow-wrap: anywhere; }
+  .chart .share { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: #33434f; overflow: hidden; }
+  .chart .share span { display: block; height: 100%; background: #89c9f3; }
+  #ledger-heading { margin: 0 0 7px; }
+  .table-panel { border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+  th, td { padding: 9px 11px; vertical-align: top; overflow-wrap: anywhere; }
+  th { width: var(--column-width); font-size: .8rem; font-weight: 650; color: #c9d6e0; background: var(--panel); }
+  th:last-child, td:last-child { text-align: right; }
+  td { font-size: .91rem; }
+  tbody.group { background: var(--row); }
+  tbody.group:nth-of-type(even) { background: var(--row-alt); }
+  tbody.group tr:first-child { border-top: 1px solid #394d5d; }
+  tr.expandable { cursor: pointer; }
+  tr.expandable:hover, tr.expandable:focus-within { background: #304558; }
+  .disclosure {
+    display: inline-flex; gap: 6px; align-items: start; text-align: left; min-height: 32px;
+    padding: 2px 0; border: 0; border-radius: 4px; background: transparent; font-weight: 650;
+  }
+  .disclosure:hover:not(:disabled) { background: transparent; }
+  .disclosure::before {
+    content: ""; width: 6px; height: 6px; margin: 8px 4px 0 1px;
+    border-inline-end: 2px solid var(--accent); border-block-end: 2px solid var(--accent);
+    transform: rotate(-45deg); flex: none;
+  }
+  .disclosure[aria-expanded=true]::before { transform: rotate(45deg); }
+  .detail-line { display: block; color: var(--muted); font-size: .79rem; }
+  .mobile-time { display: none; }
+  .details > td { text-align: left; padding-top: 0; }
+  .detail-content { padding: 10px; background: #152029; border: 1px solid var(--line); border-radius: 8px; }
+  .detail-content dl { display: grid; grid-template-columns: minmax(80px, auto) minmax(0, 1fr); gap: 4px 10px; margin: 0; }
+  .detail-content dd { margin: 0; }
+  .detail-content dt { color: var(--muted); }
+  .detail-content h3:not(:first-child) { margin-top: 10px; }
+  .detail-content ul { margin: 5px 0 0; padding-left: 18px; }
+  .detail-content details { margin-top: 7px; border-top: 1px solid var(--line); padding-top: 6px; }
+  .detail-content summary { cursor: pointer; color: var(--accent); padding-block: 4px; }
+  .pagination { margin-top: 12px; font-size: .9rem; }
+  #empty { padding: 16px; }
+  @media (max-width: 720px) {
+    .composer-fields { grid-template-columns: 1fr; }
+    .actions { justify-content: flex-end; }
+  }
+  @media (max-width: 600px) {
+    main { padding-top: 10px; }
+    .intro { margin: 8px 0 12px; }
+    .filters { display: grid; grid-template-columns: 1fr 1fr; }
+    .overview-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+    .currency > span {
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+    }
+    .insights { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .chart li { grid-template-columns: minmax(0, 1fr) minmax(10px, .6fr) 46%; align-items: center; gap: 0 7px; }
+    .chart .number { text-align: right; }
+    .chart .share { grid-area: 1 / 2; }
+    .actions { justify-content: stretch; }
+    .actions button { flex: 1 1 auto; min-height: 44px; }
+    .time-col { display: none; }
+    .mobile-time { display: block; margin-inline-start: 13px; }
+    th, td { padding: 8px 6px; }
+    #table[data-view=all] th:first-child { width: 37%; }
+    #table[data-view=all] th:nth-child(3) { width: 27%; }
+    #table[data-view=all] th:last-child { width: 36%; }
+    td .amount { font-size: .82rem; }
+    .detail-content { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <nav class="top" aria-label="Mayavi">
+    <a id="chat" href="/">← Chat</a><span id="brand" class="muted" hidden>Mayavi</span>
+    <span id="preview" class="preview" hidden>Preview · dummy data</span>
+  </nav>
+  <header class="intro">
+    <h1>Expenses</h1>
+    <p>Add receipts and review your spending without adding to chat history.</p>
+  </header>
+  <form id="composer" class="panel" aria-label="Add an expense">
+    <div class="composer-fields">
+      <label for="note">Note <span class="muted">(optional)</span>
+        <textarea id="note" name="note" rows="2" maxlength="2000" placeholder="Add context or enter an expense without a photo"></textarea>
+      </label>
+      <div class="actions">
+        <button id="take-photo" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3"/></svg>
+          Camera
+        </button>
+        <button id="attach" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a4.5 4.5 0 0 1-6-6l9-9"/></svg>
+          Attach file
+        </button>
+        <button id="send" class="primary" type="submit" disabled>Send</button>
+      </div>
+    </div>
+    <input id="camera" type="file" accept="image/*" capture="environment" hidden>
+    <input id="receipt" type="file" hidden>
+    <div id="attachment" class="attachment row" hidden><span id="file-name"></span><button id="remove" type="button">Remove attachment</button></div>
+    <p id="upload-message" class="muted" role="status"></p>
+  </form>
+
+  <nav class="filters" aria-label="Expense views">
+    <button type="button" data-view="added" aria-pressed="false">Added</button>
+    <button type="button" data-view="all" aria-pressed="true">All Expenses</button>
+    <button type="button" data-view="monthly" aria-pressed="false">Monthly Expenses</button>
+    <button type="button" data-view="annual" aria-pressed="false">Annual Expenses</button>
+  </nav>
+  <p id="loading" class="muted" role="status" hidden>Loading…</p>
+  <p id="error" class="error" role="alert"></p>
+  <button id="retry" type="button" hidden>Try again</button>
+  <section id="overview" class="panel" aria-labelledby="overview-heading" hidden>
+    <div class="overview-header">
+      <div><h2 id="overview-heading">Spending overview</h2><p id="scope" class="muted"></p></div>
+      <label id="currency-control" class="currency row" hidden><span>Currency</span><select id="currency"></select></label>
+    </div>
+    <div class="insights">
+      <dl id="metrics" class="metrics"></dl>
+      <div class="chart">
+        <h3>Spending by category</h3>
+        <ul id="categories"></ul>
+      </div>
+    </div>
+  </section>
+  <section id="ledger" aria-labelledby="ledger-heading" hidden>
+    <h2 id="ledger-heading"></h2>
+    <div class="table-panel"><table id="table" aria-labelledby="ledger-heading"></table><p id="empty" class="muted" hidden></p></div>
+    <div id="pagination" class="pagination" hidden>
+      <span id="range" class="muted" role="status"></span>
+      <div class="row"><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  };
+  const buttons = [...document.querySelectorAll("[data-view]")];
+  const headings = {added:"Upload history", all:"Expense ledger", monthly:"Monthly totals", annual:"Annual totals"};
+  const date = new Intl.DateTimeFormat(undefined, {day:"numeric", month:"short", year:"numeric"});
+  const clock = new Intl.DateTimeFormat(undefined, {hour:"numeric", minute:"2-digit"});
+  const month = new Intl.DateTimeFormat(undefined, {month:"long", year:"numeric", timeZone:"UTC"});
+  const fmtMoney = new Map();
+  const fmtPct = new Intl.NumberFormat(undefined, {style:"percent", maximumFractionDigits:1});
+  let view = "all", page = 1, generation = 0, pending, file = null, sending = false, report = [], currency = "";
+
+  function money(amount, code) {
+    if (!fmtMoney.has(code)) fmtMoney.set(code, new Intl.NumberFormat(undefined, {style:"currency", currency:code, currencyDisplay:"code"}));
+    const formatter = fmtMoney.get(code);
+    return formatter.format(amount / 10 ** formatter.resolvedOptions().maximumFractionDigits);
+  }
+
+  function timestamp(value, formatter = date) {
+    const node = el("time");
+    const stamp = new Date(value);
+    if (value && Number.isFinite(stamp.getTime())) {
+      node.dateTime = value;
+      node.textContent = formatter.format(stamp);
+    } else node.textContent = "—";
+    return node;
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch("/expenses/api/" + path, {cache:"no-store", ...options});
+    const type = res.headers.get("content-type") || "";
+    if (!type.includes("application/json")) throw new Error("The Expenses service is not available.");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "The Expenses request failed.");
+    return data;
+  }
+
+  function renderStats() {
+    const stats = report.find(row => row.currency === currency) || report[0];
+    $("overview").hidden = view === "added" || !stats;
+    if ($("overview").hidden) return;
+    currency = stats.currency;
+    const unit = {all:"expense", monthly:"month", annual:"year"}[view];
+    $("scope").textContent = view === "all" ? "All recorded purchases · loans excluded" :
+      `All ${unit === "month" ? "months" : "years"} with spending · loans excluded`;
+    $("currency").replaceChildren(...report.map(row => {
+      const option = el("option", row.currency); option.value = row.currency; return option;
+    }));
+    $("currency").value = currency;
+    $("currency-control").hidden = report.length < 2;
+    $("metrics").replaceChildren(...[
+      ["Total spent", stats.total],
+      [`Average per ${unit}`, stats.average],
+      [`Median per ${unit}`, stats.median]
+    ].map(([label, amount]) => {
+      const block = el("div", null, "metric");
+      block.append(el("dt", label), el("dd", money(amount, currency), "number"));
+      return block;
+    }));
+    $("categories").replaceChildren(...stats.categories.map(row => {
+      const item = el("li");
+      const share = stats.total > 0 ? Math.max(0, Math.min(1, row.amount / stats.total)) : 0;
+      const bar = el("span", null, "share");
+      const fill = el("span");
+      fill.style.width = `${share * 100}%`;
+      bar.append(fill);
+      bar.setAttribute("aria-hidden", "true");
+      item.append(el("span", row.category), el("span", `${money(row.amount, currency)} · ${fmtPct.format(share)}`, "number"), bar);
+      return item;
+    }));
+  }
+
+  function expenseDetails(row, details) {
+    const fields = el("dl");
+    const loan = row.lent ? (row.returnedOn ? `Repaid ${timestamp(row.returnedOn).textContent}` : "Outstanding") : "No";
+    [["Merchant", row.merchant], ["Location", row.location], ["Comments", row.comments],
+      ["Lent", loan], ["Receipt ID", row.id]].forEach(([key, value]) => {
+      if (value) fields.append(el("dt", key), el("dd", value));
+    });
+    details.append(fields);
+    if (row.items?.length) {
+      const items = el("ul");
+      for (const item of row.items) items.append(el("li", `${item.name} — ${money(item.amount, row.currency)}`));
+      details.append(el("h3", "Line items"), items);
+    }
+  }
+
+  function periodLabel(key) {
+    return key.length === 4 ? key : month.format(new Date(`${key}-01T00:00:00Z`));
+  }
+
+  function periodDetails(row, details) {
+    if (row.categories.length) {
+      const categories = el("ul");
+      for (const item of row.categories) categories.append(el("li", `${item.category} — ${money(item.amount, item.currency)}`));
+      details.append(el("h3", "Spending by category"), categories);
+    }
+    if (!row.children.length) return;
+    const yearly = row.key.length === 4;
+    details.append(el("h3", yearly ? "Months" : "Transactions"));
+    for (const child of row.children) {
+      const item = el("details");
+      const label = yearly
+        ? `${periodLabel(child.key)} · ${child.totals.map(total => money(total.amount, total.currency)).join(" / ") || "No spending"}`
+        : `${timestamp(child.purchaseTime).textContent} · ${child.merchant} · ${money(child.amount, child.currency)}`;
+      const body = el("div", null, "detail-content");
+      item.append(el("summary", label), body);
+      item.addEventListener("toggle", () => {
+        if (!item.open || body.hasChildNodes()) return;
+        if (yearly) periodDetails(child, body);
+        else expenseDetails(child, body);
+      });
+      details.append(item);
+    }
+  }
+
+  function group(row, index) {
+    const body = el("tbody", null, "group");
+    const tr = el("tr");
+    body.append(tr);
+    if (view === "added") {
+      const when = el("td");
+      when.append(timestamp(row.addedAt), " · ", timestamp(row.addedAt, clock));
+      const fileCell = el("td");
+      if (row.download) {
+        const link = el("a", row.name);
+        link.href = row.download;
+        link.download = row.name;
+        fileCell.append(link);
+      } else fileCell.textContent = row.name;
+      tr.append(fileCell, when);
+      return body;
+    }
+    const single = view === "all";
+    const target = `expense-detail-${index}`;
+    const title = single ? timestamp(row.purchaseTime).textContent : periodLabel(row.key);
+    const toggle = el("button", title, "disclosure");
+    toggle.type = "button";
+    toggle.setAttribute("aria-label", single ? `${title}, ${row.merchant}, details` : `${title}, details`);
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", target);
+    const first = el("td");
+    first.append(toggle);
+    if (single) {
+      const time = el("span", null, "detail-line mobile-time");
+      time.append(timestamp(row.purchaseTime, clock));
+      first.append(time);
+    }
+    tr.className = "expandable";
+    tr.append(first);
+    if (single) {
+      const time = el("td", null, "time-col");
+      time.append(timestamp(row.purchaseTime, clock));
+      tr.append(time, el("td", row.category));
+    } else tr.append(el("td", row.count, "number"));
+    const amount = el("td");
+    const totals = single ? [row] : row.totals;
+    for (const entry of totals) amount.append(el("span", money(entry.amount, entry.currency), "amount"));
+    if (!totals.length) amount.textContent = "—";
+    tr.append(amount);
+
+    const detailsRow = el("tr", null, "details");
+    const cell = el("td");
+    const content = el("div", null, "detail-content");
+    detailsRow.id = target;
+    detailsRow.hidden = true;
+    cell.colSpan = single ? 4 : 3;
+    cell.append(content);
+    detailsRow.append(cell);
+    body.append(detailsRow);
+    toggle.addEventListener("click", () => {
+      if (detailsRow.hidden && !content.hasChildNodes()) {
+        if (single) expenseDetails(row, content);
+        else periodDetails(row, content);
+      }
+      detailsRow.hidden = !detailsRow.hidden;
+      toggle.setAttribute("aria-expanded", String(!detailsRow.hidden));
+    });
+    tr.addEventListener("click", event => { if (!event.target.closest("button")) toggle.click(); });
+    return body;
+  }
+
+  function renderLedger(data) {
+    const columns = {
+      added:[["File", "54%"], ["Added", "46%"]],
+      all:[["Date", "34%"], ["Time", "16%", "time-col"], ["Category", "24%"], ["Amount", "26%"]],
+      monthly:[["Month", "40%"], ["Transactions", "28%"], ["Total spent", "32%"]],
+      annual:[["Year", "40%"], ["Transactions", "28%"], ["Total spent", "32%"]]
+    }[view];
+    const head = el("thead");
+    const headers = el("tr");
+    head.append(headers);
+    for (const [label, width, cls] of columns) {
+      const th = el("th", label, cls);
+      th.scope = "col";
+      th.style.setProperty("--column-width", width);
+      headers.append(th);
+    }
+    $("ledger-heading").textContent = headings[view];
+    $("table").dataset.view = view;
+    $("table").replaceChildren(head, ...data.rows.map(group));
+    $("table").hidden = !data.rows.length;
+    $("empty").hidden = data.rows.length > 0;
+    $("empty").textContent = view === "added" ? "No files added yet." : "No expenses in this view yet.";
+    $("pagination").hidden = data.start <= 1 && !data.hasNext;
+    $("range").textContent = `Showing ${data.start}–${data.end} of ${data.total}`;
+    $("previous").disabled = page <= 1;
+    $("next").disabled = !data.hasNext;
+    $("ledger").hidden = false;
+  }
+
+  async function load(nextView = view, nextPage = page) {
+    const stamp = ++generation;
+    pending?.abort();
+    pending = new AbortController();
+    const changed = nextView !== view;
+    view = nextView; page = nextPage;
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+    if (changed) {
+      $("overview").hidden = true;
+      $("ledger").hidden = true;
+    }
+    $("error").textContent = "";
+    $("retry").hidden = true;
+    $("loading").hidden = false;
+    $("previous").disabled = $("next").disabled = true;
+    try {
+      const data = await api("ledger?" + new URLSearchParams({view, page}), {signal:pending.signal});
+      if (stamp !== generation) return;
+      $("preview").hidden = !data.preview;
+      $("brand").hidden = !data.preview;
+      $("chat").hidden = Boolean(data.preview);
+      report = data.stats;
+      renderStats();
+      renderLedger(data);
+    } catch (error) {
+      if (stamp !== generation || error.name === "AbortError") return;
+      $("overview").hidden = $("ledger").hidden = true;
+      $("error").textContent = error.message;
+      $("retry").hidden = false;
+    } finally {
+      if (stamp === generation) $("loading").hidden = true;
+    }
+  }
+
+  function syncComposer() {
+    $("attachment").hidden = !file;
+    $("file-name").textContent = file?.name || "";
+    $("send").disabled = sending || (!file && !$("note").value.trim());
+    for (const id of ["camera", "receipt", "note", "take-photo", "attach", "remove"]) $(id).disabled = sending;
+    $("send").textContent = sending ? "Sending…" : "Send";
+  }
+  function setFile(selected) {
+    file = selected;
+    $("upload-message").textContent = "";
+    $("upload-message").classList.remove("error");
+    syncComposer();
+  }
+  for (const id of ["camera", "receipt"]) $(id).addEventListener("change", event => {
+    const selected = event.target.files[0];
+    event.target.value = "";
+    if (selected) setFile(selected);
+  });
+  $("take-photo").addEventListener("click", () => $("camera").click());
+  $("attach").addEventListener("click", () => $("receipt").click());
+  $("remove").addEventListener("click", () => { setFile(null); $("attach").focus(); });
+  $("note").addEventListener("input", syncComposer);
+  $("composer").addEventListener("submit", async event => {
+    event.preventDefault();
+    const note = $("note").value.trim();
+    if (sending || (!note && !file)) return;
+    const message = $("upload-message");
+    message.classList.remove("error");
+    if (!file) {
+      message.textContent = "Notes aren't saved in this preview.";
+      return;
+    }
+    sending = true;
+    syncComposer();
+    message.textContent = "";
+    try {
+      const data = await api("receipts", {
+        method:"POST", headers:{"X-Receipt-Name":encodeURIComponent(file.name)}, body:file
+      });
+      file = null;
+      message.textContent = data.message + (note ? " Notes aren't saved in this preview." : "");
+      load("added", 1);
+    } catch (error) {
+      message.textContent = error.message;
+      message.classList.add("error");
+    } finally {
+      sending = false;
+      syncComposer();
+    }
+  });
+  for (const button of buttons) button.addEventListener("click", () => load(button.dataset.view, 1));
+  $("previous").addEventListener("click", () => load(view, page - 1));
+  $("next").addEventListener("click", () => load(view, page + 1));
+  $("retry").addEventListener("click", () => load());
+  $("currency").addEventListener("change", event => { currency = event.target.value; renderStats(); $("currency").focus(); });
+  load();
+})();
+</script>
+</body>
+</html>
