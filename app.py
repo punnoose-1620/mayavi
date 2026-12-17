@@ -2470,6 +2470,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = {}
             elif action == "state":
                 data = _CAREER.state(owner, profile)
+            elif action == "counts":
+                data = {"counts": _CAREER.counts(owner)}
             elif action == "jobs":
                 data = _CAREER.page(owner, (qs.get("status") or ["found"])[0], (qs.get("cursor") or [""])[0])
             elif action == "manual-details":

@@ -249,6 +249,16 @@ class CareerSearch:
                 "manualHandoffCount": db.jobs.count_documents({"owner": owner, "status": "failed", "manualHandoff": True}),
                 "modelDisabled": self.no_model(), "agentRamAvailable": self.has_model_ram()}
 
+    def counts(self, owner):
+        counts = dict.fromkeys(STATUSES, 0)
+        if owner:
+            for row in self.db().jobs.aggregate([
+                {"$match": {"owner": owner, "status": {"$in": list(STATUSES)}}},
+                {"$group": {"_id": "$status", "count": {"$sum": 1}}},
+            ]):
+                counts[row["_id"]] = row["count"]
+        return counts
+
     def page(self, owner, status, cursor=""):
         if status not in STATUSES:
             raise Problem("invalid_status")

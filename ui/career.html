@@ -235,6 +235,7 @@
         pages.delete(status); button.setAttribute("aria-pressed", "false"); render();
       } else {
         selected.add(status); button.setAttribute("aria-pressed", "true");
+        renderCount();
         try { await load(status); } catch (e) { $("error").textContent = e.message; }
       }
     });
@@ -426,10 +427,19 @@
     el.append(left,right); return el;
   }
   const openMatches = new Set();
+  function countFor(status) {
+    const count = counts?.[status];
+    return Number.isSafeInteger(count) && count >= 0 ? count : null;
+  }
   function renderCount() {
+    for (const [status, button] of filterButtons) {
+      const count = countFor(status);
+      const label = count === null ? names[status] : `${names[status]} (${count})`;
+      if (button.textContent !== label) button.textContent = label;
+    }
     const summary = $("job-count"), shown = $("jobs").childElementCount;
-    const totals = [...selected].map(status => counts?.[status]);
-    const total = totals.every(value => Number.isSafeInteger(value) && value >= 0)
+    const totals = [...selected].map(countFor);
+    const total = totals.every(value => value !== null)
       ? totals.reduce((sum, value) => sum + value, 0) : null;
     const text = Number.isSafeInteger(total) && total > shown
       ? `Showing ${shown} of ${total} ${total === 1 ? "entry" : "entries"}`

@@ -40,7 +40,7 @@ Role interests are search hints, not exact title filters. Mayavi reads the emplo
 
 Use **Stop Discovery** during a running search to cancel it. Jobs already saved stay available, and a stopped run does not advance search cutoffs.
 
-Job cards show the discovery domain and the application domain separately. Mayavi follows public redirects and explicit Apply links during preparation; if it cannot identify a destination, the card says so. Use **Rebuild** to resolve application destinations on older jobs. Job preparation uses the saved profile to generate PDFs and advisory match details. Each status loads in 25-job pages.
+Job cards show the discovery domain and the application domain separately. Mayavi follows public redirects and explicit Apply links during preparation; if it cannot identify a destination, the card says so. Use **Rebuild** to resolve application destinations on older jobs. Job preparation uses the saved profile to generate PDFs and advisory match details. Each status loads in 25-job pages, but its filter button shows the total across all pages. When totals are unavailable, the summary above the cards still shows how many are visible.
 
 ### Prepare and apply
 
