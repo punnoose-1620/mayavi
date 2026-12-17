@@ -59,6 +59,8 @@
   .manual-details { padding: 8px 10px; border: 1px solid #536474; border-radius: 6px; }
   .manual-details dd { white-space: pre-wrap; }
   #handoffs[hidden] { display: none; }
+  #more[hidden] { display: none; }
+  #more { min-height: 34px; }
   .actions { justify-content: flex-end; max-width: 290px; }
   .stamp { text-align: center; display: grid; gap: 4px; }
   .inactive-label {
@@ -107,7 +109,10 @@
   <p id="job-count" class="muted" role="status" hidden></p>
   <section id="jobs" aria-label="Job postings"></section>
   <p id="empty" class="muted" hidden>No jobs in the selected statuses.</p>
-  <div id="more" aria-label="Load more jobs"></div>
+  <div id="more" hidden>
+    <span id="more-status" class="muted" role="status"></span>
+    <button id="more-button" type="button" hidden>Load more jobs</button>
+  </div>
 </main>
 <dialog id="dialog" aria-labelledby="dialog-title">
   <h2 id="dialog-title">Application questions</h2>
@@ -154,6 +159,12 @@
   const openManual = new Set(), manualData = new Map();
   let state = null, questionJob = "", polling = false, startingSearch = false, requestingStop = false, stopRequestedAt = "";
   let counts = null, loadingCounts = false;
+  let loadingMore = false, moreFailed = false;
+  const more = $("more");
+  const moreObserver = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting) && !document.hidden && !moreFailed) loadMore();
+  }, {rootMargin: "0px 0px 240px 0px"}) : null;
+  $("more-button").onclick = loadMore;
   const form = $("preferences");
   function node(tag, text, cls) {
     const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el;
@@ -220,7 +231,8 @@
     const total = refresh ? (page?.count || 1) : 1;
     let rows = next ? [...page.rows] : [], cursor = next ? page.next : "";
     for (let i=0; i<total; i++) {
-      const data = await api("jobs?" + new URLSearchParams({status, cursor}));
+      const signal = next ? AbortSignal.timeout?.(10000) : undefined;
+      const data = await api("jobs?" + new URLSearchParams({status, cursor}), undefined, signal);
       if (!selected.has(status) || generations.get(status) !== generation) return;
       rows.push(...data.jobs); cursor = data.next;
       if (!cursor) break;
@@ -230,6 +242,7 @@
   }
   for (const [status, label] of Object.entries(names)) {
     const button = action(label, async () => {
+      moreFailed = false;
       if (selected.delete(status)) {
         generations.set(status, (generations.get(status) || 0) + 1);
         pages.delete(status); button.setAttribute("aria-pressed", "false"); render();
@@ -454,6 +467,36 @@
     catch { counts = null; }
     finally { loadingCounts = false; renderCount(); }
   }
+  function nextPages() {
+    return [...selected].map(status => [status, pages.get(status)]).filter(([, page]) => page?.next);
+  }
+  function renderMore() {
+    const hasNext = nextPages().length > 0;
+    more.hidden = !hasNext && !loadingMore;
+    const text = loadingMore ? "Loading more jobs…" : moreFailed ? "Couldn’t load more jobs." : "";
+    const status = $("more-status");
+    if (status.textContent !== text) status.textContent = text;
+    const button = $("more-button");
+    button.hidden = !hasNext || (!!moreObserver && !moreFailed);
+    button.disabled = polling || loadingMore;
+    button.textContent = moreFailed ? "Retry loading more jobs" : "Load more jobs";
+    moreObserver?.unobserve(more);
+    if (hasNext && !polling && !loadingMore && !moreFailed) moreObserver?.observe(more);
+  }
+  async function loadMore() {
+    if (polling || loadingMore) return;
+    const targets = nextPages();
+    if (!targets.length) return;
+    loadingMore = true;
+    renderMore();
+    try {
+      const results = await Promise.allSettled(targets.map(([status]) => load(status, true)));
+      moreFailed = results.some((result, index) => {
+        const [status, page] = targets[index];
+        return result.status === "rejected" && pages.get(status) === page;
+      });
+    } finally { loadingMore = false; renderMore(); }
+  }
   function render() {
     const handoffs = $("handoffs");
     handoffs.replaceChildren();
@@ -471,12 +514,12 @@
     $("jobs").replaceChildren(...all.map(card));
     renderCount();
     $("empty").hidden = !state || all.length > 0;
-    $("more").replaceChildren(...[...selected].filter(s => pages.get(s)?.next).map(s =>
-      action("Load more · "+names[s], () => load(s,true).catch(e => $("error").textContent=e.message))));
+    renderMore();
   }
   async function refresh(initial = false) {
     if (polling) return;
     polling = true;
+    renderMore();
     try {
       state = await api("state"); clock();
       loadCounts();
@@ -521,8 +564,11 @@
     } finally { requestingStop = false; clock(); }
   };
   refresh(true).catch(e => $("error").textContent = e.message);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) renderMore(); });
   setInterval(clock,1000);
-  setInterval(() => { if (!document.hidden) refresh(!state).catch(e => $("error").textContent = e.message); },8000);
+  setInterval(() => {
+    if (!document.hidden && !loadingMore) refresh(!state).catch(e => $("error").textContent = e.message);
+  },8000);
 })();
 </script>
 </body>

@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Changed
 
+- Career Search loads the next page of jobs automatically as you scroll toward the end of the card list.
 - Automatic Apply is no longer limited to Lever. Mayavi inspects rendered forms in Playwright Chromium and types verified answers into recognized fields. Login walls, CAPTCHAs, and forms Mayavi cannot verify still require a manual handoff. LinkedIn is unchanged.
 
 ### Fixed
