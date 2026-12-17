@@ -104,6 +104,7 @@
   <p id="notice" role="status"></p>
   <div id="handoffs" class="row" hidden></div>
   <p id="error" class="problem" role="alert"></p>
+  <p id="job-count" class="muted" role="status" hidden></p>
   <section id="jobs" aria-label="Job postings"></section>
   <p id="empty" class="muted" hidden>No jobs in the selected statuses.</p>
   <div id="more" aria-label="Load more jobs"></div>
@@ -152,6 +153,7 @@
   const pages = new Map(), generations = new Map(), pending = new Set(), filterButtons = new Map();
   const openManual = new Set(), manualData = new Map();
   let state = null, questionJob = "", polling = false, startingSearch = false, requestingStop = false, stopRequestedAt = "";
+  let counts = null, loadingCounts = false;
   const form = $("preferences");
   function node(tag, text, cls) {
     const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el;
@@ -167,8 +169,8 @@
     button.addEventListener("click", fn);
     return button;
   }
-  async function api(route, body) {
-    const res = await fetch("/career/api/" + route, body === undefined ? {cache:"no-store"} : {
+  async function api(route, body, signal) {
+    const res = await fetch("/career/api/" + route, body === undefined ? {cache:"no-store", signal} : {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
     });
     const data = await res.json();
@@ -424,6 +426,24 @@
     el.append(left,right); return el;
   }
   const openMatches = new Set();
+  function renderCount() {
+    const summary = $("job-count"), shown = $("jobs").childElementCount;
+    const totals = [...selected].map(status => counts?.[status]);
+    const total = totals.every(value => Number.isSafeInteger(value) && value >= 0)
+      ? totals.reduce((sum, value) => sum + value, 0) : null;
+    const text = Number.isSafeInteger(total) && total > shown
+      ? `Showing ${shown} of ${total} ${total === 1 ? "entry" : "entries"}`
+      : `Showing ${shown} ${shown === 1 ? "entry" : "entries"}`;
+    if (summary.textContent !== text) summary.textContent = text;
+    summary.hidden = !state && !shown;
+  }
+  async function loadCounts() {
+    if (loadingCounts) return;
+    loadingCounts = true;
+    try { counts = (await api("counts", undefined, AbortSignal.timeout?.(5000))).counts; }
+    catch { counts = null; }
+    finally { loadingCounts = false; renderCount(); }
+  }
   function render() {
     const handoffs = $("handoffs");
     handoffs.replaceChildren();
@@ -439,6 +459,7 @@
     }
     const all = [...jobs.values()].sort((a,b) => (b.postedDate || b.foundDate).localeCompare(a.postedDate || a.foundDate));
     $("jobs").replaceChildren(...all.map(card));
+    renderCount();
     $("empty").hidden = !state || all.length > 0;
     $("more").replaceChildren(...[...selected].filter(s => pages.get(s)?.next).map(s =>
       action("Load more · "+names[s], () => load(s,true).catch(e => $("error").textContent=e.message))));
@@ -448,6 +469,7 @@
     polling = true;
     try {
       state = await api("state"); clock();
+      loadCounts();
       if (initial) {
         for (const key of ["roles", "locations", "sources", "level", "additional"]) {
           const value = state.preferences[key];
