@@ -1,10 +1,26 @@
 # Changelog
 
-Hand-written. Nothing lands here automatically; entries are added only when a release is declared.
+Hand-written. Nothing lands here automatically. Pending changes are listed under **Unreleased** and get a version when a release is declared.
 
-Newest version first — the top entry is the current feature set, older releases follow below it.
+Newest version first, below any unreleased changes.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **Mark as Applied** records the date after you submit manually on the employer’s website. It doesn’t send an application.
+- Career Search now pre-fetches visible required and optional questions. Save draft answers before **Apply**, or use **Check application questions** on an older card without rebuilding its documents. If more questions appear during filling, Mayavi stops before submitting so you can review them.
+- Generated résumés, cover letters, and match prose get two local editing passes: **Unslop** removes boilerplate, then **Humanizer** smooths the wording. The résumé and cover letter go through the claim check afterward.
+
+### Changed
+
+- Automatic Apply is no longer limited to Lever. Mayavi inspects rendered forms in Playwright Chromium and types verified answers into recognized fields. Login walls, CAPTCHAs, and forms Mayavi cannot verify still require a manual handoff. LinkedIn is unchanged.
+
+### Fixed
+
+- Invalid JSON in advisory match details no longer prevents Mayavi from saving résumé and cover letter PDFs that passed the claim check.
 
 ## [1.3.27] - 2026-12-08
 
