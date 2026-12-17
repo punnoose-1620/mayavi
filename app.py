@@ -2212,7 +2212,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError
                 except (ValueError, UnicodeDecodeError):
                     raise career_search.Problem("bad_json") from None
-                if action not in {"preferences", "search", "stop-discovery", "ignore", "rebuild", "apply", "answers"}:
+                if action not in {"preferences", "search", "stop-discovery", "ignore", "rebuild",
+                                  "apply", "mark-applied", "answers", "check-questions"}:
                     raise career_search.Problem("not_found", 404)
             found = self._resolve_tenant(qs, body, mint=action == "state" and not write)
             if not found:

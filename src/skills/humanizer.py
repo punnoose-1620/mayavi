@@ -25,6 +25,8 @@ _CAP = re.compile(r"\b[A-Z][A-Za-z0-9][A-Za-z0-9.&'+-]*\b")
 _WRAPPER = re.compile(
     r"(?is)^(?:here is|here's|final version|final rewrite|rewritten text|rewrite)\b[^:\n]{0,40}:\s*"
 )
+_HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*$")
+_PROTECTED = re.compile(r"\b(?:not stated|not documented|not required|uncertain|preferred|required|optional|not|never|cannot)\b", re.I)
 _STOP = frozenset(
     {
         "the", "a", "an", "and", "but", "for", "with", "from", "this", "that", "my", "our",
@@ -133,49 +135,58 @@ def unwrap(text: str) -> str:
     return body
 
 
-def _length_ok(source: str, rewritten: str) -> bool:
+def _length_ok(source: str, rewritten: str, *, slack: int = 0) -> bool:
     source_words = len((source or "").split())
     written_words = len((rewritten or "").split())
     if source_words < 8:
         return written_words >= 1
-    return source_words * 0.4 <= written_words <= source_words * 1.35
+    return source_words * 0.4 - slack <= written_words <= source_words * 1.35
 
 
-def _prompt(lock: list[str], draft: str) -> str:
-    system = RULES.strip()
+def _prompt(lock: list[str], draft: str, rules: str, n_ctx: int) -> str:
+    system = rules.strip()
     joined = ", ".join(lock)
     if not joined or len(joined) > _LOCK_CAP:
         return system
     extra = "\n\nThese items must still appear: " + joined
     draft_tokens = max(1, len(draft) // 4)
-    budget = _max_tokens(system + extra, draft)
+    budget = _max_tokens(system + extra, draft, n_ctx)
     if budget is None or budget < draft_tokens:
         return system
     return system + extra
 
 
-def _max_tokens(system: str, draft: str) -> int | None:
+def _max_tokens(system: str, draft: str, n_ctx: int = _N_CTX) -> int | None:
     prompt_tokens = max(1, (len(system) + len(draft) + 80) // 4)
     draft_tokens = max(1, len(draft) // 4)
-    room = _N_CTX - prompt_tokens - 64
-    if room < 128:
+    room = n_ctx - prompt_tokens - 64
+    if room < max(128, draft_tokens) or draft_tokens > 2048:
         return None
     return max(128, min(draft_tokens + 64, room, 2048))
 
 
-def apply(complete, draft: str, status, *, enabled: bool | None = None) -> tuple[str, list[str]]:
-    """Rewrite once. A missing checkout, a tight context, or a dropped fact keeps the draft."""
-    original = (draft or "").strip()
-    if enabled is None:
-        enabled = find_root() is not None
-    if not enabled or not original:
-        return original, []
+def preserves_draft(original: str, rewritten: str) -> bool:
+    """Keep factual anchors and the structure of career drafts through a style edit."""
+    if not rewritten or not _length_ok(original, rewritten, slack=1) or not keeps_facts(fact_lock(original), rewritten):
+        return False
+    if _HEADING.findall(original) != _HEADING.findall(rewritten):
+        return False
+    for pattern in (_NUMBER, _EMAIL, _URL, _PROTECTED):
+        def tokens(text):
+            return {token.casefold().rstrip(").,;:]}>") for token in pattern.findall(text)}
+        if tokens(original) != tokens(rewritten):
+            return False
+    return True
+
+
+def rewrite(complete, original: str, status, *, rules: str, label: str, n_ctx: int = _N_CTX,
+            notice_prefix: str = "humanizer", preserve_structure: bool = False) -> tuple[str, list[str]]:
     lock = fact_lock(original)
-    system = _prompt(lock, original)
-    budget = _max_tokens(system, original)
+    system = _prompt(lock, original, rules, n_ctx)
+    budget = _max_tokens(system, original, n_ctx)
     if budget is None:
-        return original, ["humanizer_too_long"]
-    status("Humanizer: rewriting the text")
+        return original, [notice_prefix + "_too_long"]
+    status(label)
     raw = complete(
         [
             {"role": "system", "content": system},
@@ -184,9 +195,27 @@ def apply(complete, draft: str, status, *, enabled: bool | None = None) -> tuple
         max_tokens=budget,
     )
     rewritten = unwrap(raw)
-    if not rewritten or not keeps_facts(lock, rewritten) or not _length_ok(original, rewritten):
-        return original, ["humanizer_reverted"]
+    accepted = preserves_draft(original, rewritten) if preserve_structure else (
+        rewritten and keeps_facts(lock, rewritten) and _length_ok(original, rewritten)
+    )
+    if not accepted:
+        return original, [notice_prefix + "_reverted"]
     return rewritten, []
+
+
+def apply(complete, draft: str, status, *, enabled: bool | None = None, label: str = "Humanizer: rewriting the text",
+          n_ctx: int = _N_CTX, preserve_structure: bool = False) -> tuple[str, list[str]]:
+    """Rewrite once. A missing checkout, a tight context, or a dropped fact keeps the draft."""
+    original = (draft or "").strip()
+    if enabled is None:
+        enabled = find_root() is not None
+    if not enabled or not original:
+        return original, []
+    rules = RULES
+    if preserve_structure:
+        rules += "\nPreserve headings verbatim and preserve the original language, meaning, and qualifications."
+    return rewrite(complete, original, status, rules=rules, label=label, n_ctx=n_ctx,
+                   preserve_structure=preserve_structure)
 
 
 def _missing() -> str:

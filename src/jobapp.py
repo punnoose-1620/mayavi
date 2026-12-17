@@ -119,8 +119,11 @@ def run_job_application(
     build_pdf,
     out_dir: Path,
     letter_complete=None,
+    summarize=True,
 ) -> dict:
-    """Distill, write, check claims, then summarize. Returns reply text and PDF paths."""
+    """Distill, write, polish, check claims, and optionally summarize."""
+    from skills import unslop
+
     result: dict = {
         "reply": "",
         "stopped": False,
@@ -213,6 +216,13 @@ def run_job_application(
         if stopped:
             result["stopped"] = True
             return result
+        drafts = (resume, letter)
+        resume = unslop.polish(complete, resume, status, kind="résumé", n_ctx=n_ctx, stop_event=stop_event)
+        letter = unslop.polish(letter_complete or complete, letter, status, kind="cover letter",
+                              n_ctx=n_ctx, stop_event=stop_event)
+        if _stopped(stop_event):
+            result["stopped"] = True
+            return result
         eval_system = (
             "Check the resume and cover letter against the profile board. "
             "A claim is unsupported when an employer, title, date, skill, metric, or degree is not on the profile. "
@@ -220,19 +230,24 @@ def run_job_application(
             "Reply with one line per claim: 'supported: <sentence>' or 'unsupported: <sentence>'. "
             "Every unsupported line must quote the sentence. Skip a line you cannot quote."
         )
-        verdict, stopped = _ask(
-            complete,
-            status,
-            stop_event,
-            f"Job application: checking claims (pass {pass_no})",
-            eval_system,
-            "Profile board:\n" + profile_board + "\n\nResume:\n" + resume + "\n\nCover letter:\n" + letter,
-            n_ctx,
-        )
+        def claim_check(resume_text, letter_text, label):
+            return _ask(complete, status, stop_event, label, eval_system,
+                        "Profile board:\n" + profile_board + "\n\nResume:\n" + resume_text
+                        + "\n\nCover letter:\n" + letter_text, n_ctx)
+
+        verdict, stopped = claim_check(resume, letter, f"Job application: checking claims (pass {pass_no})")
         if stopped:
             result["stopped"] = True
             return result
         ratio, unsupported = claim_ratio(verdict)
+        if (ratio > 0 or unsupported) and drafts != (resume, letter):
+            original, stopped = claim_check(*drafts, "Job application: checking the drafts before polishing")
+            if stopped:
+                result["stopped"] = True
+                return result
+            if claim_ratio(original)[0] == 0:
+                resume, letter = drafts
+                verdict, ratio, unsupported = original, 0, []
         result["unsupported"] = unsupported
         parsed = "supported:" in verdict.lower() or bool(unsupported)
         if parsed and ratio <= HALLUCINATION_LIMIT:
@@ -256,6 +271,12 @@ def run_job_application(
         letter_path = _write_pdf(build_pdf, folder, "cover-letter", "Cover letter", letter)
         result["pdf_paths"].append(str(letter_path))
         result["pdf_saves"].append({"label": "Save cover letter", "path": str(letter_path)})
+
+    result["resume"] = resume.strip()
+    result["letter"] = letter.strip()
+    if not summarize:
+        status("Job application: ready")
+        return result
 
     summary_system = (
         "Summarize the chance of landing this job. English only. "
@@ -287,6 +308,10 @@ def run_job_application(
         result["stopped"] = True
         result["reply"] = summary
         return result
+    summary = unslop.polish(complete, summary, status, kind="match summary", n_ctx=n_ctx, stop_event=stop_event)
+    if _stopped(stop_event):
+        result["stopped"] = True
+        return result
     if not passed:
         quotes = "\n".join(f"- {quote}" for quote in unsupported) or "- The checker could not confirm the claims."
         summary = (
@@ -298,6 +323,4 @@ def run_job_application(
         )
     status("Job application: ready")
     result["reply"] = summary.strip()
-    result["resume"] = resume.strip()
-    result["letter"] = letter.strip()
     return result

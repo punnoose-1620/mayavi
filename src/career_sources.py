@@ -376,6 +376,7 @@ class Browser:
             self.browser = self.driver.chromium.launch(headless=True)
             self.allowed_submission = None
             self.confirmation_url = ""
+            self.submission_accepted = False
         except Exception:
             self.driver.stop()
             raise RuntimeError("Chromium is unavailable. Install Playwright Chromium.") from None
@@ -402,7 +403,8 @@ class Browser:
             if not public_url(address, canonical=False):
                 return False
             if application and parsed.hostname != host:
-                if navigation or parsed.hostname not in {"cdn.lever.co", "assets.lever.co"}:
+                if (navigation or host not in {"jobs.lever.co", "jobs.eu.lever.co"}
+                        or parsed.hostname not in {"cdn.lever.co", "assets.lever.co"}):
                     return False
             if parsed.hostname not in checked:
                 if not web_scrape._check_url(address).get("ok"):
@@ -426,8 +428,10 @@ class Browser:
                 address = req.url
                 for _ in range(5):
                     if response.status not in {301, 302, 303, 307, 308}:
-                        if posting and response.ok and address != req.url:
-                            self.confirmation_url = address
+                        if posting and response.ok:
+                            self.submission_accepted = True
+                            if address != req.url:
+                                self.confirmation_url = address
                         if req.is_navigation_request() and page is not None and req.frame == page.main_frame:
                             self.navigation_url = address
                             self.navigation_retry_after = response.headers.get("retry-after", "")
@@ -460,6 +464,8 @@ class Browser:
             raise
 
     def listing(self, url: str, *, resolve_application=True) -> dict:
+        from career_application import has_application_entry
+
         context, page, status = self.open(url)
         try:
             landing = self.navigation_url
@@ -492,7 +498,8 @@ class Browser:
             # HTTP redirects are followed by the guarded request context. Resolve
             # relative links against the actual response URL, not page.url.
             linked = application_links(page, landing, schema)
-            direct = known_application(landing) or schema.get("directApply") is True or has_application_form(page, landing)
+            direct = (known_application(landing) or schema.get("directApply") is True or
+                      (linked is None and has_application_entry(page)))
             result = {
                 **metadata,
                 "description": description,
@@ -584,17 +591,6 @@ def application_links(page, landing, schema):
     if not found:
         return None
     return next(iter(found)) if len(found) == 1 else ""
-
-
-def has_application_form(page, landing):
-    forms = page.locator("form").evaluate_all("""forms => forms
-        .filter(f => f.method === 'post' && f.querySelector('input[type=email], input[type=file]'))
-        .map(f => [f.getAttribute('action'), [...f.querySelectorAll('button[type=submit], input[type=submit]')]
-            .filter(b => b.getClientRects().length).map(b => b.innerText || b.value || '')])""")
-    return any(url_domain(urljoin(landing, action or "")) == url_domain(landing)
-               and any(re.fullmatch(r"(?:submit (?:your )?application|send application|apply now)",
-                                    " ".join(button.split()), re.I) for button in buttons)
-               for action, buttons in forms)
 
 
 def known_application(url):
