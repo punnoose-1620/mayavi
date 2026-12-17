@@ -50,6 +50,7 @@ import respond_or_route
 import router
 import search
 import tenant
+import ui_version
 
 HOST = "0.0.0.0"
 PORT = 9001
@@ -2118,7 +2119,7 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             self._send_json(500, {"ok": False, "error": "ui_missing"})
             return
-        self._send_bytes(path.read_bytes(), "text/html; charset=utf-8")
+        self._send_bytes(ui_version.page_bytes(path, config.REPO_ROOT), "text/html; charset=utf-8")
 
     def _send_bytes(self, payload: bytes, content_type: str) -> None:
         self.send_response(200)

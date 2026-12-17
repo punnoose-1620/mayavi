@@ -18,6 +18,7 @@ PAGE_SIZE = 25
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from expense_uploads import CHUNK_SIZE, RECEIPTS, RECEIPT_NAME, receipt_file, store_upload, stored_uploads
+from ui_version import page_bytes
 
 UI = ROOT / "ui" / "expenses.html"
 UPLOADS = ROOT / "runtime" / "state" / "expenses-preview-uploads"
@@ -128,7 +129,7 @@ def make_server(port, uploads_dir=UPLOADS):
         def do_GET(self):
             url = urlsplit(self.path)
             if url.path in ("/", "/expenses"):
-                return self.send(200, UI.read_bytes(), "text/html; charset=utf-8")
+                return self.send(200, page_bytes(UI, ROOT), "text/html; charset=utf-8")
             if url.path.startswith(RECEIPTS + "/"):
                 return self.download(url.path.removeprefix(RECEIPTS + "/"))
             if url.path != "/expenses/api/ledger":
