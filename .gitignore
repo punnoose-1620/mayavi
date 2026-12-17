@@ -233,6 +233,9 @@ __marimo__/
 !/models/UnlimitedOcr/.gitkeep
 !/models/UnlimitedOcr/README.txt
 token_google_*.json
+token_google.json
+google-web-*.json
+client_secret_*.json
 token_ms_*.json
 createdIndex.json
 /tests/*
@@ -240,6 +243,7 @@ createdIndex.json
 !/tests/test_receipt_ocr.py
 !/tests/test_career_search.py
 !/tests/test_expense_page.py
+!/tests/test_google_web_auth.py
 /inputs
 /input
 /state
@@ -256,3 +260,4 @@ scripts/remote-pull-restart.sh
 _tmp_download_12gb.py
 _tmp_lap_inspect.py
 scripts/benchmark_respond_or_route.py
+/tests

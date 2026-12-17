@@ -22,6 +22,7 @@ class Agent:
     thread_state: str = "none"
     history: list[dict[str, str]] = field(default_factory=list)
     sandbox_bound: bool = False
+    model_pin: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -100,6 +101,9 @@ class Run:
     summarize_keep: bool = False
     session_path: Path | None = None
     oauth: dict[str, Any] = field(default_factory=dict)
+    google_connection: dict[str, Any] | None = field(default=None, repr=False)
+    google_pause_enabled: bool = False
+    worker_policy: dict[str, Any] = field(default_factory=dict)
     exclusive_lock: threading.Lock = field(default_factory=threading.Lock)
     exclusive_holder: str | None = None
     notices: list[str] = field(default_factory=list)

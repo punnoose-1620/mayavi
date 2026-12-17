@@ -417,6 +417,31 @@ def loadModel(role: str, n_ctx: int | None = None) -> dict[str, Any]:
     return _load_resolved_model(role, resolveModel(role), want_ctx)
 
 
+def pin_loaded_model(loaded: dict[str, Any]) -> dict[str, Any]:
+    path = Path(loaded["path"]).resolve()
+    stat = path.stat()
+    return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "root": loaded.get("root"), "n_ctx": loaded.get("n_ctx")}
+
+
+def load_pinned_model(role: str, pin: dict[str, Any]) -> dict[str, Any]:
+    """Reopen the logged file, without role-based selection or fallback."""
+    path = Path(pin["path"])
+    try:
+        stat = path.stat()
+    except OSError:
+        return {"ok": False, "error": "checkpoint_model_missing"}
+    if stat.st_size != pin["size"] or stat.st_mtime_ns != pin["mtime_ns"]:
+        return {"ok": False, "error": "checkpoint_model_changed"}
+    ctx = int(pin.get("n_ctx") or DEFAULT_N_CTX)
+    if not _can_reuse(path, ctx):
+        if _LLM is not None:
+            unloadModel()
+        if not _fits_bytes(stat.st_size):
+            return {"ok": False, "error": "ram"}
+    return _load_resolved_model(role, {**pin, "ok": True, "filename": path.name}, ctx)
+
+
 def _can_reuse(path: Path, n_ctx: int) -> bool:
     return (
         _LLM is not None and _LOADED_PATH == path and (_LOADED_N_CTX or 0) >= n_ctx

@@ -475,11 +475,13 @@ If a log write fails: warn and continue only on small/medium with `mail_cal=off`
 
 ## Mail and calendar (optional)
 
-1. Create a Google Cloud OAuth **desktop** client and/or a Microsoft public client.
-2. Put client ids/secrets in `.env` (no mailbox password).
-3. Run with `--provider google` or `--provider microsoft` on a prompt that needs inbox/calendar.
-4. The factory opens a browser consent screen before worker threads start.
-5. Tokens land in `runtime/state/tokens/` (`token_google_*.json`, `token_ms_*.json`), which is blocked.
+**Google in the chat UI:** Enable the Gmail and Google Calendar APIs and create a **Web application** OAuth client. Register `https://your-mayavi-host/auth/google/callback` as an authorized redirect URI and set that exact URL as `MAYAVI_GOOGLE_OAUTH_REDIRECT_URI` in Mayavi’s `.env`, alongside the Web client’s `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Open Mayavi at that same HTTPS origin. It only has to be reachable from your browser; an HTTP loopback origin also works for local development. If the Google consent screen uses External Testing, add your account as a test user. Google generally expires those refresh tokens after seven days.
+
+Select **Gmail** or **Calendar** and send your prompt. When consent is needed, **Authorize Google** opens a new tab. Return to Mayavi after consent: the original tab resumes the prompt without taking up a model slot while you sign in. Cancel to recover the draft. The Google token stays on the server, under `runtime/state/tokens/` by default, and the Web grant is tied to the browser session that authorized it.
+
+An ordinary chat run can also discover that it needs a Google service partway through. On the assistant’s message, select the requested service, authorize it if needed, and click **Continue**. This resumes the same run without sending a new prompt. Mayavi saves the checkpoint and exact model identity on the server, so you can return in the same browser days later, even after a restart. No model or inference slot is held while paused. If the original model cannot be loaded, the checkpoint stays paused. This does not apply to Coding, Planner, or the dedicated Career and Expenses workers.
+
+**Command line:** A Google **Desktop app** client can still use the localhost OAuth flow with `--provider google`. Use a Microsoft public client for `--provider microsoft`. Neither flow needs a mailbox password. A server with no Web callback configured can still use an existing matching Desktop token in chat but will not launch a browser on the server.
 
 If `mail_cal` is `off`, connect is skipped.
 

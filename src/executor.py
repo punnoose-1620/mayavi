@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
 import blackboard
+import chat_checkpoint
 import coding
 import committee
 from coding.prompts import EXECUTE_ROLE_HINT
@@ -210,13 +212,13 @@ def setSessionDetails(run_id: str) -> dict[str, Any]:
     return _factory("setSessionDetails", run, run.router_agent or "script", {"ok": True, "path": str(dest)})
 
 
-def connectToGoogle() -> dict[str, Any]:
-    run = _any_run()
+def connectToGoogle(run: Run | None = None) -> dict[str, Any]:
+    run = run or _any_run()
     if run is None:
         return _factory("connectToGoogle", None, "script", {"ok": False, "error": "no_run"})
     if run.mail_cal == "off":
         return _factory("connectToGoogle", run, run.router_agent or "script", {"ok": True, "skipped": True})
-    result = google_backend.connectToGoogle()
+    result = run.google_connection if run.google_connection is not None else google_backend.connectToGoogle()
     if result.get("ok") and result.get("handle"):
         run.oauth["google"] = result["handle"]
         run.provider = run.provider or "google"
@@ -260,6 +262,9 @@ def run_session(
     planner_pack: str = "",
     web: Any = None,
     run_id: str | None = None,
+    google_connection: dict[str, Any] | None = None,
+    google_pause_enabled: bool = False,
+    worker_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Map router fields to a tier, spawn the factory, return one user-facing answer."""
     from router import lift_ops_from_prompt, mapRoute
@@ -272,6 +277,9 @@ def run_session(
         generate_fn=generate_fn,
         provider=provider,
         timezone="UTC",
+        google_connection=google_connection,
+        google_pause_enabled=google_pause_enabled,
+        worker_policy=worker_policy or {},
     )
     run.sources = [row for row in (sources or []) if str(row.get("text") or "").strip()]
     run.applicant = str(applicant or "").strip()
@@ -343,6 +351,7 @@ def run_session(
 
         web_research.gather(run)
     answer = None
+    paused_run = False
     try:
         if run.level == "small":
             answer = ""
@@ -356,21 +365,84 @@ def run_session(
             answer = _run_medium(run)
         else:
             answer = _run_large(run)
-        answer = _user_answer(run, answer)
-        blackboard.distill(run, answer)
-        try:
-            import memory
-
-            memory.index_run(run, answer)
-        except Exception:
-            pass
+        return _finish_session(run, answer)
+    except _SessionPause as paused:
+        paused_run = True
+        return _paused_session(run, paused)
     finally:
-        _teardown(run)
-        if run.level == "large":
-            models.checkAndUpdateModels(run.used_model_root)
+        try:
+            _teardown(run)
+            if run.level == "large" and not paused_run:
+                models.checkAndUpdateModels(run.used_model_root)
+        finally:
+            if paused_run:
+                store.drop_run(run.run_id)
+
+
+class _SessionPause(Exception):
+    def __init__(self, checkpoint: dict):
+        self.checkpoint = checkpoint
+
+
+class ResumeModelUnavailable(Exception):
+    """The first generation could not reopen the pinned model. No tool ran."""
+
+
+def _paused_session(run: Run, paused: _SessionPause) -> dict[str, Any]:
+    state = paused.checkpoint
+    requested = chat_checkpoint.SERVICES[state["service"]]
     return {
         "ok": True,
-        "run_id": run_id,
+        "answer": f"I need access to {requested} to continue. {state['reason']}".strip(),
+        "run_id": run.run_id, "thread_id": run.thread_id, "level": run.level,
+        "shape": run.shape, "stakes": run.stakes,
+        "gmail": run.gmail, "calendar": run.calendar, "web": run.web,
+        "checkpoint": state,
+    }
+
+
+def resume_session(
+    checkpoint: dict, connection: dict[str, Any], *, generate_fn: Callable[..., str] | None = None,
+) -> dict[str, Any]:
+    run = chat_checkpoint.restore(checkpoint)
+    run.generate_fn = generate_fn
+    run.google_connection = connection
+    setattr(run, checkpoint["service"], True)
+    run.mail_cal = "write"
+    store.put_run(run)
+    agent = run.agents[checkpoint["active_agent"]]
+    policy = run.worker_policy.get("cpu_above")
+    try:
+        with models.cpu_workers_above(policy) if policy is not None else nullcontext():
+            connectToGoogle(run)
+            setSessionDetails(run.run_id)
+            answer = _run_schedule(
+                run, [agent.agent_name, *checkpoint["remaining"]],
+                summary_agent=checkpoint["summary_agent"], resume_step=checkpoint["next_step"],
+                service=checkpoint["service"],
+            )
+            return _finish_session(run, answer)
+    except _SessionPause as paused:
+        return _paused_session(run, paused)
+    finally:
+        try:
+            _teardown(run)
+        finally:
+            store.drop_run(run.run_id)
+
+
+def _finish_session(run: Run, answer: str | None) -> dict[str, Any]:
+    answer = _user_answer(run, answer)
+    blackboard.distill(run, answer)
+    try:
+        import memory
+
+        memory.index_run(run, answer)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "run_id": run.run_id,
         "level": run.level,
         "stakes": run.stakes,
         "mail_cal": run.mail_cal,
@@ -535,12 +607,7 @@ def _run_small(run: Run) -> str:
     if run.mail_cal != "off":
         _connect_mail(run)
         setSessionDetails(run.run_id)
-    createThread(drafter)
-    startThread(drafter)
-    endThread(drafter)
-    deleteThread(drafter)
-    finals = [m["content"] for m in run.agents[drafter].history if m.get("role") == "final" and _usable_answer(m.get("content"))]
-    return finals[-1] if finals else _fallback_final(run.agents[drafter])
+    return _run_schedule(run, [drafter])
 
 
 def _run_medium(run: Run) -> str:
@@ -557,12 +624,7 @@ def _run_medium(run: Run) -> str:
     if run.mail_cal != "off":
         _connect_mail(run)
     setSessionDetails(run.run_id)
-    for name in (drafter, c1, c2, drafter, drafter, c1, c2):
-        createThread(name)
-        startThread(name)
-        endThread(name)
-        deleteThread(name)
-    return select_vote(run)
+    return _run_schedule(run, [drafter, c1, c2, drafter, drafter, c1, c2])
 
 
 def _run_large(run: Run) -> str:
@@ -594,13 +656,29 @@ def _run_review(run: Run) -> str:
         )
     setSessionDetails(run.run_id)
     order = builders + [exec_name] + builders[:2] + [exec_name] + [builders[0], exec_name]
-    for name in order:
-        createThread(name)
-        startThread(name)
+    return _run_schedule(run, order, summary_agent=exec_name)
+
+
+def _run_schedule(
+    run: Run, order: list[str], *, summary_agent: str = "", resume_step: int | None = None, service: str = "",
+) -> str:
+    for index, name in enumerate(order):
+        try:
+            if index == 0 and resume_step is not None:
+                _run_agent_loop(run, run.agents[name], resume_step=resume_step, service=service)
+            else:
+                createThread(name)
+                startThread(name)
+        except chat_checkpoint.NeedGoogle as need:
+            raise _SessionPause(chat_checkpoint.snapshot(run, need, order[index + 1:], summary_agent)) from None
         endThread(name)
         deleteThread(name)
-    if run.ship_unlocked:
-        _run_ship_summary(run, exec_name)
+    if run.level == "small":
+        agent = run.agents[order[0]]
+        finals = [m["content"] for m in agent.history if m.get("role") == "final" and _usable_answer(m.get("content"))]
+        return finals[-1] if finals else _fallback_final(agent)
+    if summary_agent and run.ship_unlocked:
+        _run_ship_summary(run, summary_agent)
     return select_vote(run)
 
 
@@ -630,7 +708,7 @@ def _teardown(run: Run) -> None:
 
 
 def _connect_mail(run: Run) -> None:
-    out = connectToMicrosoft() if run.provider == "microsoft" else connectToGoogle()
+    out = connectToMicrosoft() if run.provider == "microsoft" else connectToGoogle(run)
     if not out.get("ok"):
         run.notices.append(f"mail_connect_failed:{out.get('error') or 'unknown'}")
 
@@ -643,7 +721,9 @@ def _pin_web_digest(run: Run) -> None:
     web_research.pin(run)
 
 
-def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
+def _run_agent_loop(
+    run: Run, agent: Agent, *, resume_step: int | None = None, service: str = "",
+) -> dict[str, Any]:
     tools = _tools_for(run, agent)
     system = _system_prompt(run, agent, tools)
     user = run.user_prompt
@@ -668,8 +748,19 @@ def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
             "what was completed, architecture, a short description of each file, and the save path. "
             "Do not vote. Do not execute. Do not write files."
         )
-    agent.history.append({"role": "system", "content": system})
-    agent.history.append({"role": "user", "content": user})
+    if resume_step is None:
+        agent.history.append({"role": "system", "content": system})
+        agent.history.append({"role": "user", "content": user})
+    else:
+        for message in reversed(agent.history):
+            if message["role"] == "system":
+                message["content"] = system
+                break
+        agent.history.append({"role": "tool", "content": json.dumps({
+            "ok": True, "service": service,
+            "text": "The user granted access for this run. Continue the original task from this point. "
+                    "Use the earlier tool results and do not repeat actions that already succeeded.",
+        })})
     if run.committee is not None:
         max_steps = 5
     elif run.planner_pack:
@@ -677,8 +768,13 @@ def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
     else:
         max_steps = 8
     final = ""
-    for _ in range(max_steps):
-        raw = _generate(run, agent, agent.history)
+    first_step = resume_step or 0
+    stop_step = max(max_steps, first_step + 3) if resume_step is not None else max_steps
+    for step in range(first_step, stop_step):
+        if resume_step is not None:
+            raw = _generate(run, agent, agent.history, pinned=True, resume=resume_step == step)
+        else:
+            raw = _generate(run, agent, agent.history)
         for blob in _extract_json_objects(raw):
             if isinstance(blob, dict):
                 profile.collect(run, blob)
@@ -692,16 +788,25 @@ def _run_agent_loop(run: Run, agent: Agent) -> dict[str, Any]:
         items = _parse_all_model_output(raw)
         tools_this = [p for p in items if p.get("tool")]
         for parsed in tools_this:
-            result = _dispatch_tool(run, agent, parsed["tool"], parsed.get("args") or {})
+            name, args = parsed["tool"], parsed.get("args") or {}
             agent.history.append(
                 {
                     "role": "assistant",
-                    "content": json.dumps(
-                        {"tool": parsed["tool"], "args": parsed.get("args") or {}},
-                        ensure_ascii=False,
-                    ),
+                    "content": json.dumps({"tool": name, "args": args}, ensure_ascii=False),
                 }
             )
+            if name == "request_google_access" and _may_request_google(run, agent):
+                requested_service = str(args.get("service") or "").strip().lower()
+                if requested_service in chat_checkpoint.SERVICES and not getattr(run, requested_service):
+                    reason = str(args.get("reason") or "").strip()[:500]
+                    logger.finish(event="factory", tool="request_google_access", run_id=run.run_id,
+                                  agent_name=agent.agent_name, level=run.level, stakes=run.stakes,
+                                  mail_cal=run.mail_cal, result={"ok": True},
+                                  summary=f"service={requested_service} model={agent.model}")
+                    raise chat_checkpoint.NeedGoogle(requested_service, reason, agent.agent_name, step + 1)
+                result = {"ok": False, "error": "Select an unavailable service: gmail or calendar."}
+            else:
+                result = _dispatch_tool(run, agent, name, args)
             agent.history.append({"role": "tool", "content": json.dumps(_public_result(result), ensure_ascii=False)})
             _refresh_ship_lock(run)
         if tools_this:
@@ -800,20 +905,35 @@ def _tool_error_text(err: str) -> str:
     return f"The last tool failed ({err})."
 
 
-def _generate(run: Run, agent: Agent, history: list[dict[str, str]]) -> str:
+def _generate(
+    run: Run, agent: Agent, history: list[dict[str, str]], *, pinned: bool = False, resume: bool = False,
+) -> str:
     if run.generate_fn is not None:
         return run.generate_fn(run, agent, history)
-    loaded = models.loadModel(agent.model_role)
+    if pinned:
+        if not agent.model_pin:
+            raise ResumeModelUnavailable("checkpoint_model_missing")
+        loaded = models.load_pinned_model(agent.model_role, agent.model_pin)
+    else:
+        loaded = models.loadModel(agent.model_role)
     if not loaded.get("ok"):
         err = str(loaded.get("error") or "unavailable")
+        if resume:
+            raise ResumeModelUnavailable(err)
         run.notices.append(f"model_unavailable:{err}")
         return json.dumps({"final": _model_unavailable_text(err)})
     try:
+        if run.google_pause_enabled and loaded.get("path"):
+            agent.model_pin = models.pin_loaded_model(loaded)
+            agent.model = Path(agent.model_pin["path"]).name
         messages = _prepare_messages(history)
         extra = {}
         if run.planner_pack:
             extra = {"max_tokens": PLANNER_MAX_TOKENS, "temperature": PLANNER_TEMPERATURE}
         out = models.generate(agent.model_role, messages=messages, agent_name=agent.agent_name, **extra)
+        if resume and not out.get("ok", True):
+            error = str(out.get("error") or "unavailable")
+            raise ResumeModelUnavailable("ram" if error == "ram_dropped" else error)
         return out.get("text") or json.dumps({"final": "empty model output"})
     finally:
         models.unloadModel()
@@ -1711,7 +1831,24 @@ def _system_prompt(run: Run, agent: Agent, tools: dict[str, Callable[..., Any]])
         + _source_note(run)
         + _thread_note(run)
         + _extra_system_note(run)
+        + (
+            '\nException to any instruction to answer without tools: if finishing the original user task '
+            'requires Gmail or Calendar and its tools are not listed, '
+            'request only the service you need. Emit this single tool call, with a brief reason grounded in '
+            'the user’s task, instead of asking for authorization in a final answer: '
+            '{"tool":"request_google_access","args":{"service":"gmail","reason":"what I need it for"}}. '
+            'Use service "calendar" for Calendar. Do not bundle this with any other calls.'
+            if _may_request_google(run, agent) else ""
+        )
     )
+
+
+def _may_request_google(run: Run, agent: Agent) -> bool:
+    from mcp._util import mail_manager
+
+    return bool(run.google_pause_enabled and not run.coding and not run.planner_pack
+                and not run.summarize_keep and mail_manager(run, agent)
+                and not (run.gmail and run.calendar))
 
 
 def _run_ship_summary(run: Run, exec_name: str) -> None:

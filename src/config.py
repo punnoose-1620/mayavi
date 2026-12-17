@@ -70,6 +70,7 @@ MONGO_DB = (os.environ.get("MAYAVI_MONGO_DB") or "").strip() or "mayavi"
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
 GOOGLE_LOGIN_HINT = os.environ.get("GOOGLE_LOGIN_HINT") or os.environ.get("login_hint")
+GOOGLE_OAUTH_REDIRECT_URI = (os.environ.get("MAYAVI_GOOGLE_OAUTH_REDIRECT_URI") or "").strip()
 GOOGLE_CLOUD_API_KEY = os.environ.get("GOOGLE_CLOUD_API_KEY")
 GOOGLE_CSE_ID = os.environ.get("GOOGLE_CSE_ID")
 SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY")

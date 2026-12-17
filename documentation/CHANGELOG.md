@@ -10,6 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Added
 
+- Gmail and Calendar chat prompts can show **Authorize Google** when consent is needed. Sign in in a new tab and return to Mayavi to resume the same prompt; no model slot is held during sign-in.
+- When a chat worker requests Gmail or Calendar mid-run, its response shows **Continue**. The server saves the run state and exact model identity, so the same browser can re-open the chat and resume days later without replaying completed tool steps.
 - **Mark as Applied** records the date after you submit manually on the employer’s website. It doesn’t send an application.
 - Career Search now pre-fetches visible required and optional questions. Save draft answers before **Apply**, or use **Check application questions** on an older card without rebuilding its documents. If more questions appear during filling, Mayavi stops before submitting so you can review them.
 - Generated résumés, cover letters, and match prose get two local editing passes: **Unslop** removes boilerplate, then **Humanizer** smooths the wording. The résumé and cover letter go through the claim check afterward.

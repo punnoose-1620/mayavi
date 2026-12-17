@@ -30,6 +30,7 @@ if str(_SRC) not in sys.path:
 import blackboard
 import career
 import career_search
+import chat_checkpoint
 import config
 import expense
 import expense_receipts
@@ -38,6 +39,7 @@ import expense_views
 import skills
 import executor
 import formatter
+import google_web_auth
 import health
 import logger
 import main
@@ -87,6 +89,7 @@ class _ModelTask:
 
 
 _MODEL_TASK = _ModelTask()
+_GOOGLE_AUTH = google_web_auth.Requests()
 _CAREER = career_search.CareerSearch(_MODEL_TASK, no_model=lambda: NO_MODEL,
                                      has_model_ram=lambda: _agent_ram_available("career"))
 _RECEIPTS = expense_receipts.ReceiptQueue(_MODEL_TASK, lambda: config.DATA_DIR / "expenses-uploads",
@@ -187,6 +190,19 @@ def read_history(device_id: str) -> list[dict[str, Any]]:
         if rid:
             seen.add(rid)
     return [_with_stored_documents(turn, device_id) for turn in merged]
+
+
+def _chat_history(device_id: str, browser_session: str) -> list[dict[str, Any]]:
+    turns = read_history(device_id)
+    seen = {turn.get("run_id") or turn.get("id") for turn in turns}
+    folder = device_dir(device_id)
+    if folder is not None:
+        for path in (folder / "paused-chats").glob("run_*.json"):
+            row = chat_checkpoint.read(path)
+            if not row or path.stem in seen or row.get("browser") != chat_checkpoint.browser_key(browser_session):
+                continue
+            turns.append(chat_checkpoint.public_turn(row, browser_session))
+    return sorted(turns, key=lambda turn: str(turn.get("time") or ""))
 
 
 def _read_jsonl_history(device_id: str) -> list[dict[str, Any]]:
@@ -631,6 +647,7 @@ def set_active(
     started: str,
     attachments: list[dict[str, Any]] | None = None,
     reply_to: dict[str, Any] | None = None,
+    resuming: str = "",
 ) -> None:
     global _ACTIVE
     _ACTIVE = {
@@ -641,6 +658,7 @@ def set_active(
         "started": started,
         "attachments": list(attachments or []),
         "reply_to": reply_to,
+        "resuming": resuming,
     }
     _write_active()
 
@@ -678,14 +696,15 @@ def _write_active() -> None:
         path.write_text(json.dumps(_ACTIVE, ensure_ascii=False), encoding="utf-8")
 
 
-def append_turn(turn: dict[str, Any], device_id: str) -> None:
+def append_turn(turn: dict[str, Any], device_id: str) -> bool:
     folder = device_dir(device_id)
     if folder is None:
-        return
+        return False
     folder.mkdir(parents=True, exist_ok=True)
     row = dict(turn)
     row.setdefault("device", device_id)
-    persist.write_turn(device_id, row)
+    if not persist.write_turn(device_id, row):
+        return False
     try:
         import memory
 
@@ -700,6 +719,7 @@ def append_turn(turn: dict[str, Any], device_id: str) -> None:
         )
     except Exception:
         pass
+    return True
 
 
 def _append_agent_log(device_id: str, slug: str, row: dict[str, Any]) -> None:
@@ -963,6 +983,8 @@ def run_turn(
     status=None,
     user_prompt: str | None = None,
     requires_worker: bool = False,
+    google_connection: dict[str, Any] | None = None,
+    google_pause_enabled: bool = False,
 ) -> dict[str, Any]:
     if not NO_MODEL and not caller_agent:
         return respond_or_route.run(
@@ -977,6 +999,8 @@ def run_turn(
             device_id=device_id,
             extra_system=extra_system,
             lift_small_thread=lift_small_thread,
+            google_connection=google_connection,
+            google_pause_enabled=google_pause_enabled,
         )
     fields = main._route_fields(prompt, NO_MODEL)
     fields = router.apply_user_controls(
@@ -999,6 +1023,8 @@ def run_turn(
         extra_system=extra_system,
         caller_agent=caller_agent,
         lift_small_thread=lift_small_thread,
+        google_connection=google_connection,
+        google_pause_enabled=google_pause_enabled,
     )
 
 
@@ -1053,6 +1079,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         qs = parse_qs(urlparse(self.path).query)
+        if path in {google_web_auth.CALLBACK, "/auth/google/status"}:
+            self._google_authorization(path, qs)
+            return
         if path == "/":
             self._send_index()
             return
@@ -1088,9 +1117,12 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "device": device,
-                    "turns": [decorate_turn(t, device) for t in read_history(device)],
+                    "turns": [decorate_turn(t, device) for t in _chat_history(
+                        device, google_web_auth.browser_session(self.headers.get("Cookie"))
+                    )],
                     "active": read_active(device),
                 },
+                no_store=True,
             )
             return
         if path == "/active":
@@ -1167,7 +1199,8 @@ class Handler(BaseHTTPRequestHandler):
             online = (not health.serving()) or health.net_up()
             available = ready and online
             reason = "" if available else ("not_configured" if not ready else "offline")
-            self._send_json(200, {"available": available, "reason": reason})
+            self._send_json(200, {"available": available, "reason": reason,
+                                  "browser_auth": bool(google_web_auth.redirect_uri())})
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -1204,7 +1237,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/logs":
             self._debug_logs()
             return
-        if path != "/turns":
+        if path not in {"/turns", "/turns/continue"}:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         try:
@@ -1218,12 +1251,18 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(400, {"ok": False, "error": "bad_json"})
             return
+        if not isinstance(body, dict):
+            self._send_json(400, {"ok": False, "error": "bad_json"})
+            return
         found = self._resolve_tenant(body=body)
         if found is None:
             self._send_json(400, {"ok": False, "error": "missing_device"})
             return
         device = found.id
         persist.ensure_connected()
+        if path == "/turns/continue":
+            self._continue_google_turn(body, device)
+            return
         prompt = str((body or {}).get("prompt") or "").strip()
         if (body or {}).get("quick_reply") is True:
             self._quick_reply(prompt, device)
@@ -1343,12 +1382,60 @@ class Handler(BaseHTTPRequestHandler):
             career.drop_upload(photo_id)
             self._send_json(503, {"ok": False, "error": ocr_error, "run_id": run_id})
             return
+        google_connection = {}
+        ticket = body.get("google_auth_request", "")
+        browser_session = google_web_auth.browser_session(self.headers.get("Cookie"))
+        if ticket and (not isinstance(ticket, str) or not (gmail or calendar)
+                       or _GOOGLE_AUTH.status(ticket, device, browser_session, body=body) != "authorized"):
+            self._send_json(409, {"ok": False, "error": "google_auth_not_pending"}, no_store=True)
+            return
+        if ticket and (capacity := _chat_capacity()) != "ready":
+            self._send_json(409, {"ok": False, "error": "busy", "chat_capacity": capacity}, no_store=True)
+            return
+        if (gmail or calendar) and not (planner_on or blackboard.wants_rename(prompt)):
+            from google_backend import connectToGoogle
+
+            redirect = google_web_auth.redirect_uri()
+            origin = self.headers.get("Origin")
+            if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"} or (
+                redirect and origin and origin != google_web_auth.origin()
+            ):
+                self._send_json(403, {"ok": False, "error": "google_auth_origin"}, no_store=True)
+                return
+            if redirect and not browser_session:
+                google_connection = {"ok": False, "error": "browser_required"}
+            else:
+                token = google_web_auth.token_path(browser_session) if redirect else None
+                google_connection = connectToGoogle(open_browser=False, token_path=token)
+            if not google_connection.get("ok"):
+                if google_connection.get("error") != "browser_required":
+                    self._send_json(503, {"ok": False, "error": "google_connect_failed"}, no_store=True)
+                    return
+                if not redirect:
+                    self._send_json(503, {"ok": False, "error": "google_browser_auth_not_configured"}, no_store=True)
+                    return
+                browser_session = browser_session or secrets.token_urlsafe(32)
+                try:
+                    auth_request, url = _GOOGLE_AUTH.begin(device, browser_session, body)
+                except Exception:
+                    self._send_json(503, {"ok": False, "error": "google_connect_failed"}, no_store=True)
+                    return
+                self._send_json(428, {"ok": False, "error": "google_authorization_required",
+                                      "request": auth_request, "url": url}, no_store=True,
+                                extra_cookie=google_web_auth.session_cookie(browser_session))
+                return
         if _chat_capacity() != "ready" or not _MODEL_TASK.acquire("chat"):
             self._send_json(409, {"ok": False, "error": "busy", "chat_capacity": _chat_capacity()})
             return
         photo_blob = photo_row.get("blob") if photo_row else None
         photo_bytes = bytes(photo_blob) if isinstance(photo_blob, (bytes, bytearray)) else None
         try:
+            if ticket and _GOOGLE_AUTH.status(ticket, device, browser_session, body=body, claim=True) != "authorized":
+                self._send_json(409, {"ok": False, "error": "google_auth_not_pending"}, no_store=True)
+                return
+            pause_session = ""
+            if account and not NO_MODEL and not coding and google_web_auth.redirect_uri() and self._google_origin_allowed():
+                pause_session = browser_session or secrets.token_urlsafe(32)
             self._stream_turn(
                 prompt,
                 wanted,
@@ -1373,11 +1460,120 @@ class Handler(BaseHTTPRequestHandler):
                 folder_row=folder_row,
                 folder_meta=folder_meta,
                 reply_to=reply_to,
+                google_connection=google_connection,
+                pause_session=pause_session,
             )
         finally:
             if photo_id:
                 career.drop_upload(photo_id)
             _MODEL_TASK.release()
+
+    def _google_origin_allowed(self) -> bool:
+        origin = self.headers.get("Origin")
+        return (self.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}
+                and (not origin or origin == google_web_auth.origin()))
+
+    def _continue_google_turn(self, body: dict[str, Any], device: str) -> None:
+        from google_backend import connectToGoogle
+
+        def error(status: int, code: str) -> None:
+            self._send_json(status, {"ok": False, "error": code}, no_store=True)
+
+        if not google_web_auth.redirect_uri() or not self._google_origin_allowed():
+            error(403, "google_auth_origin")
+            return
+        session = google_web_auth.browser_session(self.headers.get("Cookie"))
+        folder = device_dir(device)
+        if not session or folder is None:
+            error(404, "continuation_not_found")
+            return
+        try:
+            path = chat_checkpoint.path_for(folder, str(body.get("run_id") or ""))
+        except ValueError:
+            error(404, "continuation_not_found")
+            return
+        row = chat_checkpoint.read(path)
+        if not row or row.get("browser") != chat_checkpoint.browser_key(session):
+            error(404, "continuation_not_found")
+            return
+        if row.get("status") != "paused" or row.get("step") != body.get("step"):
+            error(409, "continuation_not_pending")
+            return
+        checkpoint = row["checkpoint"]
+        if checkpoint.get("version") != chat_checkpoint.VERSION:
+            error(409, "continuation_version")
+            return
+        service = checkpoint["service"]
+        if body.get("service") != service or body.get("action") not in {"connect", "continue"}:
+            error(400, "invalid_google_selection")
+            return
+        binding = {"run_id": path.stem, "step": row["step"], "service": service}
+        connection = connectToGoogle(open_browser=False, token_path=google_web_auth.token_path(session))
+        if not connection.get("ok"):
+            if connection.get("error") != "browser_required":
+                error(503, "google_connect_failed")
+                return
+            try:
+                request, url = _GOOGLE_AUTH.begin(device, session, binding)
+            except Exception:
+                error(503, "google_connect_failed")
+                return
+            self._send_json(428, {"ok": False, "error": "google_authorization_required",
+                                  "request": request, "url": url}, no_store=True)
+            return
+        previous_account = str(checkpoint["run"].get("account_email") or "").casefold()
+        if previous_account and previous_account != str(connection.get("email") or "").casefold():
+            error(409, "google_account_changed")
+            return
+        if body["action"] == "connect":
+            self._send_json(200, {"ok": True}, no_store=True)
+            return
+        if NO_MODEL:
+            error(503, "continuation_model_disabled")
+            return
+        if not _MODEL_TASK.acquire("chat"):
+            error(409, "busy")
+            return
+        try:
+            current = chat_checkpoint.read(path)
+            if current is None or current.get("status") != "paused" or current.get("step") != row["step"]:
+                error(409, "continuation_not_pending")
+                return
+            # The durable claim is written before generation. An interrupted resume
+            # is never retried automatically: it may have already performed a write.
+            chat_checkpoint.write(path, {**row, "status": "running"})
+            self._stream_turn(
+                row["turn"]["prompt"], row["turn"]["thread_id"], device_id=device,
+                google_connection=connection, pause_session=session, continuation=row,
+            )
+        finally:
+            _MODEL_TASK.release()
+
+    def _google_authorization(self, path, qs) -> None:
+        found = self._resolve_tenant()
+        session = google_web_auth.browser_session(self.headers.get("Cookie"))
+        if path == "/auth/google/status":
+            status = _GOOGLE_AUTH.status((qs.get("request") or [""])[0], found.id, session) if found and session else "invalid"
+            self._send_json(200, {"status": status}, no_store=True)
+            return
+        result = "invalid"
+        if found and session and google_web_auth.redirect_uri():
+            state = (qs.get("state") or [""])[0]
+            code = "" if qs.get("error") else (qs.get("code") or [""])[0]
+            result = _GOOGLE_AUTH.complete(session, found.id, state, code)
+        message = {
+            "authorized": "Google connected. Return to your Mayavi tab to continue.",
+            "denied": "Authorization was cancelled. Return to Mayavi to try again.",
+        }.get(result, "Google could not be connected. Return to Mayavi to try again.")
+        data = (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                f'<title>Google authorization · Mayavi</title><p>{message}</p>').encode("utf-8")
+        self.send_response(200 if result in {"authorized", "denied"} else 400)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _quick_reply(self, prompt: str, device_id: str) -> None:
         if not prompt:
@@ -1648,6 +1844,9 @@ class Handler(BaseHTTPRequestHandler):
         folder_meta: dict[str, Any] | None = None,
         reply_to: dict[str, Any] | None = None,
         quick_reply: bool = False,
+        google_connection: dict[str, Any] | None = None,
+        pause_session: str = "",
+        continuation: dict[str, Any] | None = None,
     ) -> None:
         shown = prompt or ("(receipt photo)" if expenses and photo else prompt)
         work_prompt = _reply_work_prompt(prompt, reply_to)
@@ -1661,6 +1860,12 @@ class Handler(BaseHTTPRequestHandler):
             }
             for row in (attachments or [])
         ]
+        continuing_id = ""
+        if continuation is not None:
+            previous = continuation["turn"]
+            continuing_id = previous["run_id"]
+            reply_saved = previous.get("reply_to")
+            saved_attachments = previous.get("attachments") or []
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1668,6 +1873,8 @@ class Handler(BaseHTTPRequestHandler):
         cookie = getattr(self, "_pending_cookie", None)
         if cookie:
             self.send_header("Set-Cookie", cookie)
+        if pause_session and not google_web_auth.browser_session(self.headers.get("Cookie")):
+            self.send_header("Set-Cookie", google_web_auth.session_cookie(pause_session))
         self.end_headers()
         started = datetime.now(timezone.utc)
         set_active(
@@ -1678,6 +1885,7 @@ class Handler(BaseHTTPRequestHandler):
             started=started.isoformat(),
             attachments=saved_attachments,
             reply_to=reply_saved,
+            resuming=continuing_id,
         )
         self._note_device(device_id, user_agent=user_agent, language=language)
         self._emit_progress("Working…", model="")
@@ -1701,9 +1909,15 @@ class Handler(BaseHTTPRequestHandler):
         logger.add_listener(on_log)
         try:
             try:
-                if quick_reply or skill_id or expenses or job or update_profile or blackboard.wants_rename(prompt):
+                if continuation is not None:
                     respond_or_route.prepare_other_work()
-                if quick_reply:
+                elif quick_reply or skill_id or expenses or job or update_profile or blackboard.wants_rename(prompt):
+                    respond_or_route.prepare_other_work()
+                if continuation is not None:
+                    result = executor.resume_session(
+                        continuation["checkpoint"], google_connection or {},
+                    )
+                elif quick_reply:
                     quick = models.generate_quick(prompt)
                     answer = str(quick.get("text") or "").strip()
                     if not quick.get("ok") or not answer:
@@ -1770,7 +1984,19 @@ class Handler(BaseHTTPRequestHandler):
                         status=status,
                         user_prompt=prompt,
                         requires_worker=bool(attachments),
+                        google_connection=google_connection,
+                        google_pause_enabled=bool(pause_session),
                     )
+            except executor.ResumeModelUnavailable as exc:
+                folder = device_dir(device_id)
+                if folder is not None and continuation is not None:
+                    chat_checkpoint.write(chat_checkpoint.path_for(folder, continuing_id), continuation)
+                text = ("Not enough RAM to reload the original model. Try Continue again when the server is free."
+                        if str(exc) == "ram" else
+                        "Mayavi couldn’t load the original model. Restore it on the server, then click Continue again.")
+                self._sse("error", {"text": text})
+                self._sse("done", {"ok": False})
+                return
             except Exception as exc:
                 text = main._failure_text(exc)
                 update_active_progress(text)
@@ -1814,8 +2040,27 @@ class Handler(BaseHTTPRequestHandler):
                 "notices": list(result.get("notices") or []),
                 "committee": result.get("committee"),
             }
-            if result.get("ok"):
-                append_turn(turn, device_id)
+            checkpoint = result.get("checkpoint")
+            folder = device_dir(device_id)
+            if checkpoint is not None and folder is not None and pause_session:
+                row = {"status": "paused", "step": secrets.token_urlsafe(24),
+                       "browser": chat_checkpoint.browser_key(pause_session), "turn": turn, "checkpoint": checkpoint}
+                try:
+                    chat_checkpoint.write(chat_checkpoint.path_for(folder, run_id), row)
+                except (OSError, ValueError, TypeError):
+                    self._sse("error", {"text": "Mayavi couldn’t save the paused run."})
+                    self._sse("done", {"ok": False})
+                    return
+                turn = chat_checkpoint.public_turn(row, pause_session)
+            elif result.get("ok"):
+                if continuing_id and folder is not None:
+                    path = chat_checkpoint.path_for(folder, continuing_id)
+                    # Preserve the final answer locally if the normal chat tape rejects it.
+                    chat_checkpoint.write(path, {"status": "complete", "browser": continuation["browser"], "turn": turn})
+                    if append_turn(turn, device_id):
+                        path.unlink(missing_ok=True)
+                else:
+                    append_turn(turn, device_id)
             painted = decorate_turn(turn, device_id)
             notices = [
                 main.NOTICE_TEXT.get(str(item).split(":", 1)[0], str(item))
@@ -1847,6 +2092,7 @@ class Handler(BaseHTTPRequestHandler):
                     "started": painted.get("started"),
                     "notices": notices,
                     "committee": painted.get("committee"),
+                    "google_continue": painted.get("google_continue"),
                 },
             )
             self._sse("done", {"ok": bool(result.get("ok")), "thread_id": turn["thread_id"]})
@@ -2411,7 +2657,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send_index(self) -> None:
         self._send_ui(UI_FILE)
 
-    def _send_json(self, code: int, payload: dict[str, Any], *, no_store: bool = False) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any], *, no_store: bool = False, extra_cookie: str = "") -> None:
         blob = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2421,6 +2667,8 @@ class Handler(BaseHTTPRequestHandler):
         cookie = getattr(self, "_pending_cookie", None)
         if cookie:
             self.send_header("Set-Cookie", cookie)
+        if extra_cookie:
+            self.send_header("Set-Cookie", extra_cookie)
         self.end_headers()
         self.wfile.write(blob)
 

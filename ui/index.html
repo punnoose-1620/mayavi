@@ -400,6 +400,13 @@
     .artifact-btn:hover { background: #383838; }
     .artifact-btn:active { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
     .artifact-btn:disabled { opacity: 0.45; cursor: default; }
+    #google-auth:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 4px; }
+    #google-auth .artifact-btn { min-height: 36px; display: inline-flex; align-items: center; }
+    #google-auth [hidden] { display: none; }
+    .google-continue { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .google-continue .artifact-btn { min-height: 36px; display: inline-flex; align-items: center; }
+    .google-continue .artifact-btn:disabled { opacity: .55; cursor: not-allowed; }
+    .google-continue [hidden] { display: none; }
     #attach-strip {
       display: flex;
       flex-direction: column;
@@ -1003,6 +1010,11 @@
     <div id="capacity-note" role="status"></div>
     <button id="quick-reply" type="button" class="pick" hidden>Quick reply with loaded model</button>
   </div>
+  <div id="google-auth" class="notice" hidden>
+    <span id="google-auth-note" role="status"></span>
+    <a id="google-authorize" class="artifact-btn" target="_blank" rel="noopener noreferrer">Authorize Google</a>
+    <button id="google-auth-cancel" class="artifact-btn" type="button">Cancel</button>
+  </div>
   <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.html" hidden>
   <input id="attach-input" type="file" webkitdirectory directory multiple hidden>
   <div id="pack-overlay" hidden>
@@ -1037,6 +1049,7 @@
     let sending = false;
     let chatCapacity = null;
     let healthRequest = 0;
+    let googleBrowserAuth = false;
 
     function refreshComposer() {
       let note = "";
@@ -1049,7 +1062,9 @@
       quickReplyEl.disabled = !promptEl.value.trim();
       if (capacityNote.textContent !== note) capacityNote.textContent = note;
       composerNotices.hidden = !note;
-      sendEl.disabled = sending || (chatCapacity !== null && chatCapacity !== "ready");
+      const googleSelected = googleBrowserAuth && ((gmailEl.checked && !gmailEl.disabled) ||
+                                                   (calendarEl.checked && !calendarEl.disabled));
+      sendEl.disabled = sending || (!googleSelected && chatCapacity !== null && chatCapacity !== "ready");
     }
     const threadEl = document.getElementById("thread");
     const codingEl = document.getElementById("coding");
@@ -2155,16 +2170,19 @@
       if (prompt) add("msg", prompt, host);
     }
 
-    function paintTurn(turn) {
+    function paintTurn(turn, replaceBot = null) {
       const id = turn.run_id || turn.id || "";
-      paintUser(turn.prompt || "", turn.attachments || [], turn.reply_to, id);
+      if (!replaceBot) paintUser(turn.prompt || "", turn.attachments || [], turn.reply_to, id);
       const host = card("bot", id);
+      if (replaceBot) replaceBot.replaceWith(host);
       wirePlannerCard(host, turn);
       addBot(turn, host);
       addPackFolder(turn, host);
       addArtifacts(turn, host);
       addDocuments(turn, host);
       addActions(turn, host);
+      addGoogleContinue(turn, host);
+      if (replaceBot) return;
       const bits = [];
       if (turn.level) bits.push("level=" + turn.level);
       if (turn.shape) bits.push("shape=" + turn.shape);
@@ -2480,7 +2498,7 @@
       return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    async function watchActive(seenCount) {
+    async function watchActive(seenCount, resuming = "") {
       sending = true;
       refreshComposer();
       while (true) {
@@ -2506,7 +2524,11 @@
         const res = await fetch(withDevice("/history"));
         const data = await res.json();
         const turns = data.turns || [];
-        if (turns.length > seenCount) {
+        if (resuming) {
+          const turn = turns.find(row => row.run_id === resuming);
+          const host = document.getElementById("turn-" + resuming);
+          if (turn && host) paintTurn(turn, host);
+        } else if (turns.length > seenCount) {
           for (const turn of turns.slice(seenCount)) paintTurn(turn);
           if (turns[turns.length - 1].thread_id) {
             await loadThreads(turns[turns.length - 1].thread_id);
@@ -2531,14 +2553,16 @@
       const last = turns[turns.length - 1];
       if (isPlannerTurn(last) && last.thread_id) await applyPlannerNotebook(last.thread_id);
       if (data.active && (data.active.prompt || (data.active.attachments || []).length)) {
-        paintUser(data.active.prompt || "", data.active.attachments || [], data.active.reply_to);
+        if (!data.active.resuming) {
+          paintUser(data.active.prompt || "", data.active.attachments || [], data.active.reply_to);
+        }
         setProgress(data.active.progress || "Working…", {
           started: data.active.started,
           recovered: true,
           model: data.active.model,
         });
         if (data.active.thread_id) await loadThreads(data.active.thread_id);
-        watchActive(turns.length);
+        watchActive(turns.length, data.active.resuming);
       }
     }
 
@@ -2561,6 +2585,241 @@
         threadEl.value = current;
       }
       refreshToolsToggle();
+    }
+
+    const sendTurn = payload => fetch("/turns", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    function addGoogleContinue(turn, host) {
+      const state = turn.google_continue;
+      const serviceLabel = state && {gmail: "Gmail", calendar: "Calendar"}[state.service];
+      if (!serviceLabel || !state.step) return;
+      const panel = document.createElement("div");
+      panel.className = "google-continue";
+      host.appendChild(panel);
+      if (state.status !== "paused") {
+        add("notice", "Continuation already started. If it was interrupted, Mayavi won’t replay it automatically.", panel);
+        return;
+      }
+      const runId = turn.run_id;
+      const select = document.createElement("input");
+      select.type = "checkbox";
+      const label = document.createElement("label");
+      label.append(select, " " + serviceLabel);
+      const connect = document.createElement("button");
+      connect.type = "button";
+      connect.className = "artifact-btn";
+      connect.textContent = "Connect " + serviceLabel;
+      const authorize = document.createElement("a");
+      authorize.className = "artifact-btn";
+      authorize.target = "_blank";
+      authorize.rel = "noopener noreferrer";
+      authorize.textContent = "Authorize Google";
+      authorize.hidden = true;
+      const proceed = document.createElement("button");
+      proceed.type = "button";
+      proceed.className = "artifact-btn";
+      proceed.textContent = "Continue";
+      const note = document.createElement("span");
+      note.className = "notice";
+      note.setAttribute("role", "status");
+      panel.append(label, connect, authorize, proceed, note);
+      let connected = false, working = false, challenge = null, poll = 0;
+      const refresh = () => {
+        select.disabled = working;
+        connect.disabled = !select.checked || connected || working;
+        connect.hidden = !select.checked || connected || Boolean(challenge);
+        authorize.hidden = !select.checked || !challenge || connected || working;
+        proceed.disabled = !select.checked || !connected || working;
+      };
+      select.onchange = () => {
+        poll++;
+        if (!select.checked) {
+          challenge = null;
+          connected = false;
+          note.textContent = "";
+        }
+        refresh();
+        if (select.checked) connect.onclick();
+      };
+      const post = (action) => fetch("/turns/continue", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(devicePayload({action, run_id: runId, service: state.service, step: state.step})),
+      });
+      function showChallenge(data) {
+        const url = new URL(data.url);
+        if (url.origin !== "https://accounts.google.com" || !data.request) throw new Error("Invalid Google sign-in link.");
+        challenge = data;
+        connected = false;
+        authorize.href = url.href;
+        note.textContent = "Authorize in a new tab, then return and click Continue.";
+      }
+      function report(code) {
+        note.textContent = ({
+          busy: "The server is busy. Click Continue again when it’s free.",
+          continuation_not_pending: "This paused step is no longer available. Reload the chat for its current status.",
+          continuation_not_found: "This paused run isn’t available in this browser.",
+          continuation_version: "This version of Mayavi can’t open that saved checkpoint.",
+          continuation_model_disabled: "Models are disabled on this server. The run is still paused.",
+          google_account_changed: "Reconnect the same Google account that this run was using.",
+          google_auth_origin: "Open Mayavi at its configured Google sign-in address.",
+        })[code] || "Mayavi couldn’t connect or continue. Try again.";
+      }
+      authorize.onclick = async () => {
+        const current = ++poll;
+        const link = "/auth/google/status?" + new URLSearchParams({request: challenge.request});
+        for (;;) {
+          await sleep(750);
+          if (current !== poll || !host.isConnected) return;
+          try {
+            const response = await fetch(link, {cache: "no-store"});
+            const data = await response.json();
+            if (current !== poll) return;
+            if (data.status === "pending" || data.status === "connecting") continue;
+            connected = data.status === "authorized";
+            challenge = null;
+            note.textContent = connected ? serviceLabel + " connected. Click Continue when you’re ready."
+              : "Authorization didn’t complete. Use Connect to try again.";
+          } catch {
+            if (current !== poll) return;
+            note.textContent = "Couldn’t check authorization. Use Connect to check again.";
+          }
+          refresh();
+          return;
+        }
+      };
+      connect.onclick = async () => {
+        working = true;
+        poll++;
+        refresh();
+        try {
+          const response = await post("connect");
+          const data = await response.json();
+          if (response.status === 428) showChallenge(data);
+          else if (response.ok) {
+            connected = true;
+            challenge = null;
+            note.textContent = serviceLabel + " connected. Click Continue when you’re ready.";
+          } else report(data.error);
+        } catch { report(); }
+        finally { working = false; refresh(); }
+      };
+      proceed.onclick = async () => {
+        if (sending || working) return;
+        working = sending = true;
+        note.textContent = "";
+        refresh();
+        refreshComposer();
+        try {
+          const response = await post("continue");
+          if (!response.ok) {
+            const data = await response.json();
+            if (response.status === 428) showChallenge(data);
+            else report(data.error);
+            return;
+          }
+          let replied = false;
+          await readTurnEvents(response, (event, data) => {
+            if (event === "progress") setProgress(data.text, {model: data.model});
+            else if (event === "error") note.textContent = data.text;
+            else if (event === "answer") {
+              replied = true;
+              paintTurn(data, host);
+            }
+          });
+          if (!replied && !note.textContent) report();
+        } catch { report(); }
+        finally {
+          clearProgress();
+          working = sending = false;
+          refresh();
+          refreshComposer();
+          loadHealth().catch(() => {});
+        }
+      };
+      refresh();
+    }
+
+    async function readTurnEvents(response, handle) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) return;
+        buf += decoder.decode(value, {stream: true});
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          let event = "", raw = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) raw += line.slice(5).trim();
+          }
+          if (!raw) continue;
+          let payload;
+          try { payload = JSON.parse(raw); } catch { payload = {text: raw}; }
+          await handle(event, payload);
+        }
+      }
+    }
+
+    async function authorizeGoogle(challenge, payload) {
+      const panel = document.getElementById("google-auth");
+      const note = document.getElementById("google-auth-note");
+      const authorize = document.getElementById("google-authorize");
+      const cancel = document.getElementById("google-auth-cancel");
+      const link = new URL(challenge.url);
+      if (link.origin !== "https://accounts.google.com" || !challenge.request) throw new Error("Invalid Google sign-in link.");
+      const deadline = Date.now() + 15 * 60 * 1000;
+      const statusURL = "/auth/google/status?" + new URLSearchParams({request: challenge.request});
+      let opened = false, cancelled = false, connected = false;
+      authorize.href = link;
+      authorize.hidden = false;
+      panel.hidden = false;
+      note.textContent = "Google needs your permission before this prompt can run.";
+      authorize.onclick = () => {
+        opened = true;
+        note.textContent = "Finish signing in in the new tab, then return to Mayavi.";
+      };
+      cancel.onclick = () => { cancelled = true; };
+      const resume = {...payload, google_auth_request: challenge.request};
+      try {
+        while (!cancelled && Date.now() < deadline) {
+          if (opened && !connected) {
+            const response = await fetch(statusURL, {cache:"no-store"});
+            const data = await response.json();
+            if (data.status === "authorized") {
+              connected = true;
+              authorize.hidden = true;
+            } else if (data.status !== "pending" && data.status !== "connecting") {
+              throw new Error("Google authorization did not complete. Your draft was kept.");
+            }
+          }
+          if (connected && !cancelled) {
+            cancel.disabled = true;
+            note.textContent = "Google connected. Starting your prompt…";
+            const response = await sendTurn(resume);
+            if (response.status !== 409) return response;
+            const data = await response.clone().json().catch(() => ({}));
+            if (data.error !== "busy") return response;
+            note.textContent = "Google connected. Waiting for the home server to be ready…";
+            cancel.disabled = false;
+          }
+          await new Promise(resolve => setTimeout(resolve, connected ? 2500 : 750));
+        }
+        throw new Error(cancelled ? "Paused prompt cancelled. Your draft was kept."
+                                  : "Google authorization expired. Your draft was kept.");
+      } finally {
+        panel.hidden = true;
+        cancel.disabled = false;
+        authorize.removeAttribute("href");
+        authorize.onclick = cancel.onclick = null;
+      }
     }
 
     async function send(quick = false) {
@@ -2649,10 +2908,7 @@
         if (promptEl.value === draft) promptEl.value = "";
         fitPrompt();
         setProgress("Working…", {});
-        const res = await fetch("/turns", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(devicePayload(quick ? { prompt, quick_reply: true } : {
+        const request = devicePayload(quick ? { prompt, quick_reply: true } : {
             prompt,
             thread_id: threadEl.value || null,
             coding: codingEl.checked,
@@ -2670,12 +2926,19 @@
               : null,
             file_id: fileUpload && !jobEl.checked && !selectedSkill() ? fileUpload.id : "",
             reply_to: replyTo && replyTo.id ? { id: replyTo.id } : null,
-          })),
         });
+        let res = await sendTurn(request);
+        if (res.status === 428) {
+          const challenge = await res.json();
+          clearProgress();
+          res = await authorizeGoogle(challenge, request);
+          if (res.ok) setProgress("Working…", {});
+        }
         if (res.status === 409) {
           const status = await res.json().catch(() => ({}));
           if (status.chat_capacity) chatCapacity = status.chat_capacity;
-          undo(quick ? "Quick reply is no longer available. Your draft was kept."
+          undo(status.error === "google_auth_not_pending" ? "This authorization can’t resume the prompt. Your draft was kept."
+            : quick ? "Quick reply is no longer available. Your draft was kept."
             : "The home server can't start this request right now. Your draft was kept.");
           return;
         }
@@ -2696,30 +2959,14 @@
             git_and_folder: "Use a GitHub URL or a project folder, not both.",
             folder_not_found: "That folder was not found on this computer.",
             unsupported_file: "Use a pdf, docx, xlsx, txt, md, csv, or html file.",
+            google_connect_failed: "Mayavi couldn’t connect to Google. Your draft was kept.",
+            google_browser_auth_not_configured: "Google browser authorization isn’t configured on this server. Your draft was kept.",
+            google_auth_origin: "Open Mayavi at its configured Google sign-in address to authorize this prompt.",
           };
           undo(known[err.error] || err.error || "Request failed");
           return;
         }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = "";
-        let event = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const parts = buf.split("\n\n");
-          buf = parts.pop() || "";
-          for (const block of parts) {
-            let ev = event;
-            let data = "";
-            for (const line of block.split("\n")) {
-              if (line.startsWith("event:")) ev = line.slice(6).trim();
-              if (line.startsWith("data:")) data += line.slice(5).trim();
-            }
-            if (!data) continue;
-            let payload = {};
-            try { payload = JSON.parse(data); } catch { payload = { text: data }; }
+        await readTurnEvents(res, async (ev, payload) => {
             if (ev === "progress") setProgress(payload.text || "", { model: payload.model });
             else if (ev === "error") undo(payload.text || "Run stopped");
             else if (ev === "answer") {
@@ -2735,6 +2982,7 @@
               addArtifacts(payload, bot);
               addDocuments(payload, bot);
               addActions(payload, bot);
+              addGoogleContinue(payload, bot);
               const bits = [];
               if (payload.level) bits.push("level=" + payload.level);
               if (payload.shape) bits.push("shape=" + payload.shape);
@@ -2752,8 +3000,7 @@
                 else await loadThreads(payload.thread_id);
               }
             }
-          }
-        }
+        });
         if (!answered && !failed && host) undo("The run stopped before a reply.");
       } catch (err) {
         undo(String(err && err.message ? err.message : err));
@@ -2846,6 +3093,7 @@
         const res = await fetch("/web-status");
         const data = await res.json().catch(() => ({}));
         const on = Boolean(data.available);
+        googleBrowserAuth = on && Boolean(data.browser_auth);
         webEl.disabled = !on;
         webEl.checked = on ? webEl.checked : false;
         webLabel.classList.toggle("disabled", !on);
@@ -2857,12 +3105,14 @@
           webLabel.title = "Live web search";
         }
       } catch {
+        googleBrowserAuth = false;
         webEl.disabled = true;
         webEl.checked = false;
         webLabel.classList.add("disabled");
         webLabel.title = "Web search is off — status unavailable";
       }
       refreshToolsToggle();
+      refreshComposer();
     }
 
     async function loadGoogleStatus() {

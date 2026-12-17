@@ -23,6 +23,7 @@ If asked for one example, give a specific example. Don't echo the question.
 
 Route requests for live data, URLs to open, files to read or create, sending mail,
 calendar actions, or code execution. Drafting a message is not sending it.
+If you would need access to the user's inbox or calendar, route; do not ask for authorization yourself.
 Route high-stakes advice, detailed comparisons with constraints, multi-step
 diagnosis or planning, or anything you cannot confidently answer briefly.
 Use text supplied in the message; never invent external results.
@@ -163,7 +164,8 @@ def run(
     if models.has_warm_model():
         models.unloadModel()
     prepare_other_work()
-    with models.cpu_workers_above(candidate["parameters_b"] if candidate else 3.0):
+    worker_min = candidate["parameters_b"] if candidate else 3.0
+    with models.cpu_workers_above(worker_min):
         if not models.loadable_models(include_loaded=False) and RESIDENT.backend == "vulkan":
             RESIDENT.release()
         if not models.loadable_models(include_loaded=False) and not models.config.ALLOW_HF_DOWNLOAD:
@@ -172,7 +174,7 @@ def run(
                 "run_id": run_id, "thread_id": session.get("thread_id"),
                 "answer": "This request needs a larger CPU model. No larger supported GGUF is installed and fits the available RAM.",
             }
-        result = executor.run_session(prompt, fields, run_id=run_id, **session)
+        result = executor.run_session(prompt, fields, run_id=run_id, worker_policy={"cpu_above": worker_min}, **session)
     result["respond_or_route"] = "route"
     if is_echo(request, result.get("answer") or "") or is_echo(prompt, result.get("answer") or ""):
         result.update(ok=False, error="worker_echo", answer="The worker repeated the request without answering it.")

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import tempfile
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ CSE_ENDPOINT = "https://www.googleapis.com/customsearch/v1"
 
 try:
     from google.auth.transport.requests import Request
+    from google.auth.exceptions import RefreshError
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
@@ -33,23 +36,34 @@ SCOPES = [
 ]
 
 
-def connectToGoogle(open_browser: bool = True) -> dict[str, Any]:
+def connectToGoogle(open_browser: bool = True, *, token_path: Path | None = None) -> dict[str, Any]:
     if not HAS_GOOGLE:
         return _log_connect({"ok": False, "error": "google_libs_missing"})
     if not config.GOOGLE_CLIENT_ID or not config.GOOGLE_CLIENT_SECRET:
         return _log_connect({"ok": False, "error": "not_configured"})
-    token_path = config.TOKEN_DIR / "token_google.json"
-    creds = _load_creds(token_path)
+    token_path = token_path or config.TOKEN_DIR / "token_google.json"
     try:
+        try:
+            creds = _load_creds(token_path)
+        except (ValueError, KeyError):
+            creds = None
+        if creds and creds.client_id != config.GOOGLE_CLIENT_ID:
+            creds = None
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-            else:
+                try:
+                    creds.refresh(Request())
+                except RefreshError as exc:
+                    detail = exc.args[1] if len(exc.args) > 1 else None
+                    if not isinstance(detail, dict) or detail.get("error") != "invalid_grant":
+                        raise
+                    creds = None
+            if not creds or not creds.valid:
                 if not open_browser:
                     return _log_connect({"ok": False, "error": "browser_required"})
                 flow = InstalledAppFlow.from_client_config(_client_config(), SCOPES)
                 creds = flow.run_local_server(port=0, open_browser=True)
-            token_path.write_text(creds.to_json(), encoding="utf-8")
+            save_credentials(token_path, creds)
         email = _account_email(creds)
         if config.GOOGLE_LOGIN_HINT and email and email.lower() != config.GOOGLE_LOGIN_HINT.lower():
             return _log_connect({"ok": False, "error": "wrong_account"})
@@ -57,6 +71,18 @@ def connectToGoogle(open_browser: bool = True) -> dict[str, Any]:
         return _log_connect({"ok": True, "handle": handle, "email": email, "provider": "google"})
     except Exception as exc:
         return _log_connect({"ok": False, "error": type(exc).__name__})
+
+
+def save_credentials(path, credentials):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+    temporary = Path(file.name)
+    try:
+        with file:
+            file.write(credentials.to_json())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def listMails(handle: dict[str, Any], time_min: str | None = None, max_n: int = 20, start: int = 1, end: int = 1) -> dict[str, Any]:
